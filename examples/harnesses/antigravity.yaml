@@ -1,0 +1,33 @@
+apiVersion: biomes.dev/v1
+kind: Harness
+metadata:
+  slug: antigravity
+  name: Antigravity
+  description: Auto-detects Antigravity CLI sessions and syncs completed assistant turns from local transcripts
+spec:
+  detect:
+    processes: ["agy", "antigravity"]
+    paths: ["~/.gemini/antigravity-cli/brain"]
+  transcripts:
+    format: jsonl
+    glob: "~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl"
+    sessionKey: 'file.ancestors[2]'
+    model: 'entry.model ?? "antigravity"'
+  turns:
+    userWhen: 'entry.type == "USER_INPUT" && entry.content != null'
+    userPrompt: 'entry.content'
+    assistantWhen: 'entry.type == "PLANNER_RESPONSE" && entry.content != null && len(entry.content) > 0'
+    assistantResponse: 'entry.content'
+    turnNumber: 'turn_index'
+  spawn:
+    command: agy
+    args: ["--prompt", "{{ prompt }}"]
+  resume:
+    command: agy
+    args: ["--conversation", "{{ session_key }}", "--prompt", "{{ prompt }}"]
+  complete:
+    command: agy
+    args: ["--output-format", "text", "--sandbox", "--mode", "plan", "--disable-slash-commands", "--print-timeout", "40s"]
+    modelArgs: ["--model", "{{ model_base }}"]
+    effortArgs: ["--effort", "{{ effort }}"]
+    tailArgs: ["-p", "{{ combined_prompt }}"]

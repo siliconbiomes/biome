@@ -1,0 +1,509 @@
+name: "Local Mode Daemon & Clean 2-Option Onboarding Specs"
+description: "Verifies the box-free inline 2-option onboarding screen (Local vs Biome Cloud / Existing server), single-binary `bio setup --local`, and persistent local storage across `bio server stop` / `bio server start` restarts."
+cases:
+  - name: "Inline clack/mise ModeSelect renders Local vs Cloud/Existing without boxes or GCP deploy clutter"
+    kind: setup_tui_check
+    step: "mode"
+    expect_contains:
+      - "● 1. Start locally (no account, solo cross-agent memory)"
+      - "○ 2. Join / create a team on Biome Cloud (or connect to an existing server)"
+    expect_not_contains:
+      - "Self-host"
+      - "GCP"
+      - "┌───"
+      - "└───"
+
+  - name: "End-to-end local mode: bio setup --local starts persistent daemon, creates Personal workspace, stores searchable notes, and persists across stop/start"
+    kind: http_scenario
+    steps:
+      - step: cli
+        args:
+          - "setup"
+          - "--local"
+          - "--local-port"
+          - "17429"
+          - "--local-data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/config.toml"
+          - "--plugin"
+          - "none"
+          - "--non-interactive"
+        save:
+          local_team_id: "body.team.id"
+          local_server: "body.server_url"
+        assert:
+          - "body.local_mode == true"
+          - 'body.server_url == "http://127.0.0.1:17429"'
+          - 'body.team.slug == "personal"'
+          - 'body.team.name == "Personal"'
+          - "body.team_created == true"
+          - '"github" in body.installed_providers'
+          - '"github-poll" in body.installed_providers'
+
+      - step: cli
+        args:
+          - "provider"
+          - "test"
+          - "--slug"
+          - "github-poll"
+          - "--payload"
+          - '{"id":"998877","type":"IssueCommentEvent","actor":{"login":"alice"},"repo":{"name":"siliconbiomes/biome"},"payload":{"action":"created","issue":{"number":42,"title":"Fix local poll"},"comment":{"body":"Looks great, ship it!","html_url":"https://github.com/siliconbiomes/biome/issues/42#issuecomment-1"}}}'
+        assert:
+          - "body.matched == true"
+          - 'body.events[0].event_type == "github.comment.created"'
+          - 'body.events[0].actor == "alice"'
+
+      - step: cli
+        args:
+          - "provider"
+          - "connect"
+          - "github-poll"
+          - "--param"
+          - "repo=siliconbiomes/biome"
+          - "--auth-token"
+          - "ghp_local_poll_test_123"
+        assert:
+          - 'body.provider == "github-poll"'
+          - 'body.params.repo == "siliconbiomes/biome"'
+          - 'body.manual_instructions contains "siliconbiomes/biome"'
+
+      - step: cli
+        temp_files:
+          local_poll_yaml:
+            filename: "local-health-poll.yaml"
+            content: |
+              apiVersion: biomes.dev/v1
+              kind: Provider
+              metadata:
+                slug: local-health-poll
+                name: Local Health Poll
+              spec:
+                source:
+                  type: poll
+                  poll:
+                    url: "http://127.0.0.1:17429/healthz"
+                    intervalSeconds: 300
+                rules:
+                  - name: health_ok
+                    when: 'payload.status == "ok"'
+                    extract:
+                      eventType: '"health.ok"'
+                      externalId: '"health-poll-1"'
+                      actor: '"local-daemon"'
+                      title: '"Local poll heartbeat ok-sentinel-88"'
+                      summary: '"Polled local endpoint successfully"'
+                      tags: '["poll", "health"]'
+        args:
+          - "provider"
+          - "apply"
+          - "--file"
+          - "{{ vars.file_local_poll_yaml }}"
+        assert:
+          - 'body.slug == "local-health-poll"'
+
+      - step: cli
+        args:
+          - "provider"
+          - "poll"
+          - "local-health-poll"
+        assert:
+          - "body.ingested_count == 1"
+
+      - step: cli
+        args:
+          - "search"
+          - "ok-sentinel-88"
+          - "--provider"
+          - "local-health-poll"
+        assert:
+          - 'body.hits[0].item_kind == "event"'
+          - 'body.hits[0].provider_slug == "local-health-poll"'
+
+      - step: cli
+        args:
+          - "provider"
+          - "list"
+        assert:
+          - 'body.providers[0].slug == "github"'
+
+      - step: cli
+        temp_files:
+          alerts_yaml:
+            filename: "custom-alerts.yaml"
+            content: |
+              apiVersion: biomes.dev/v1
+              kind: Provider
+              metadata:
+                slug: custom-alerts
+                name: Custom Local Alerts
+              spec:
+                source:
+                  type: webhook
+                rules:
+                  - name: alert_fired
+                    when: 'payload.status == "firing"'
+                    extract:
+                      eventType: '"alert.firing"'
+                      externalId: 'payload.id'
+                      actor: 'payload.service'
+                      title: 'payload.title'
+                      summary: 'payload.details'
+                      tags: '["alert", payload.severity]'
+        args:
+          - "provider"
+          - "apply"
+          - "--file"
+          - "{{ vars.file_alerts_yaml }}"
+        assert:
+          - 'body.slug == "custom-alerts"'
+
+      - step: cli
+        args:
+          - "provider"
+          - "test"
+          - "--slug"
+          - "custom-alerts"
+          - "--payload"
+          - '{"id":"al-99","status":"firing","service":"checkout","severity":"urgent","title":"Checkout latency spike","details":"p99 exceeded 900ms on local-alert-sentinel-77"}'
+        assert:
+          - "body.matched == true"
+          - 'body.events[0].event_type == "alert.firing"'
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17429/api/v1/ingest/webhook/{{ vars.local_team_id }}/custom-alerts"
+        body:
+          id: "al-99"
+          status: "firing"
+          service: "checkout"
+          severity: "urgent"
+          title: "Checkout latency spike"
+          details: "p99 exceeded 900ms on local-alert-sentinel-77"
+        expect_status: 201
+        assert:
+          - "body.matched == true"
+          - "body.ingested == 1"
+
+      - step: cli
+        args:
+          - "search"
+          - "local-alert-sentinel-77"
+          - "--provider"
+          - "custom-alerts"
+        assert:
+          - 'body.hits[0].item_kind == "event"'
+          - 'body.hits[0].provider_slug == "custom-alerts"'
+          - 'body.hits[0].title == "Checkout latency spike"'
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17429/auth/dev/login"
+        body:
+          email: "attacker@evil.example"
+        expect_status: 403
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17429/auth/dev/login"
+        headers:
+          X-Biome-Local-Secret: "0000000000000000000000000000000000000000000000000000000000000000"
+        body:
+          email: "attacker@evil.example"
+        expect_status: 403
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17429/auth/dev/login"
+        headers:
+          X-Forwarded-For: "203.0.113.10"
+        body:
+          email: "attacker@evil.example"
+        expect_status: 403
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17429/auth/dev/login"
+        headers:
+          Host: "tunnel.trycloudflare.com"
+        body:
+          email: "attacker@evil.example"
+        expect_status: 403
+
+      - step: cli
+        args:
+          - "server"
+          - "status"
+          - "--port"
+          - "17429"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+        assert:
+          - "body.running == true"
+          - 'body.url == "http://127.0.0.1:17429"'
+
+      - step: cli
+        args:
+          - "note"
+          - "write"
+          - "--title"
+          - "Local Cross-Agent Decision"
+          - "--message"
+          - "Use persistent local metadata snapshot for zero-setup solo cross-agent memory with kiwi-secret-42"
+          - "--tag"
+          - "architecture"
+          - "--tag"
+          - "local"
+        save:
+          note_id: "body.note.id"
+        assert:
+          - 'body.note.title == "Local Cross-Agent Decision"'
+
+      - step: cli
+        args:
+          - "search"
+          - "kiwi-secret-42"
+        assert:
+          - 'body.hits[0].title == "Local Cross-Agent Decision"'
+
+      - step: cli
+        args:
+          - "stream"
+          - "--once"
+          - "--json"
+        assert:
+          - "len(body.items) >= 3"
+          - 'body.cursor != ""'
+
+      - step: cli
+        args:
+          - "server"
+          - "stop"
+          - "--port"
+          - "17429"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+        assert:
+          - "body.stopped == true"
+
+      - step: cli
+        args:
+          - "server"
+          - "status"
+          - "--port"
+          - "17429"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+        assert:
+          - "body.running == false"
+
+      - step: cli
+        args:
+          - "server"
+          - "start"
+          - "--port"
+          - "17429"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+        assert:
+          - "body.running == true"
+
+      - step: cli
+        args:
+          - "note"
+          - "list"
+        assert:
+          - "body.notes[0].id == vars.note_id"
+          - 'body.notes[0].title == "Local Cross-Agent Decision"'
+
+      - step: cli
+        args:
+          - "search"
+          - "kiwi-secret-42"
+        assert:
+          - 'body.hits[0].title == "Local Cross-Agent Decision"'
+
+      - step: cli
+        temp_files:
+          trace_log:
+            filename: "canary.log"
+            content: "p99_latency_ms=8.4 status=healthy-local-blob"
+        args:
+          - "note"
+          - "write"
+          - "--title"
+          - "Local Cross-Agent Decision v2"
+          - "--message"
+          - "Updated architecture decision with mango-v2-token"
+          - "--supersedes"
+          - "{{ vars.note_id }}"
+          - "--attach"
+          - "{{ vars.file_trace_log }}"
+        save:
+          note_v2_id: "body.note.id"
+          att_id: "body.attachments[0].id"
+        assert:
+          - 'body.note.supersedes_note_id == vars.note_id'
+          - 'body.attachments[0].filename == "canary.log"'
+
+      - step: cli
+        args:
+          - "search"
+          - "kiwi-secret-42"
+          - "--kind"
+          - "note"
+        assert:
+          - "len(body.hits) == 1"
+          - "body.hits[0].item_id == vars.note_v2_id"
+
+      - step: cli
+        args:
+          - "search"
+          - "healthy-local-blob"
+        assert:
+          - 'body.hits[0].item_kind == "attachment"'
+          - 'body.hits[0].title == "canary.log"'
+
+      - step: cli
+        stdin: '{"session_id":"claude-sess"}'
+        args:
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "session-start"
+        assert:
+          - 'body.hookSpecificOutput.hookEventName == "SessionStart"'
+
+      - step: cli
+        stdin: '{"session_id":"codex-sess"}'
+        args:
+          - "plugin"
+          - "hook"
+          - "codex"
+          - "session-start"
+        assert:
+          - 'body.hookSpecificOutput.hookEventName == "SessionStart"'
+
+      - step: cli
+        temp_files:
+          fix_patch:
+            filename: "fix.patch"
+            content: "--- a/pool.rs\n+++ b/pool.rs\n@@ -1 +1 @@\n-max_conns = 5\n+max_conns = 32\n"
+        args:
+          - "message"
+          - "send"
+          - "--from"
+          - "claude-sess"
+          - "--to"
+          - "codex-sess"
+          - "--message"
+          - "Here is the pool fix patch"
+          - "--attach"
+          - "{{ vars.file_fix_patch }}"
+        save:
+          msg_att_note_id: "body.message.metadata.attachment_note_id"
+          msg_att_id: "body.message.metadata.attachments[0].id"
+          msg_att_source_path: "body.message.metadata.attachments[0].source_path"
+        assert:
+          - "body.thread_created == true"
+          - 'body.message.metadata.attachments[0].filename == "fix.patch"'
+          - 'body.message.metadata.attachments[0].source_path ends_with "/fix.patch"'
+          - 'body.message.metadata.attachments[0].sha256 != ""'
+
+      - step: cli
+        args:
+          - "config"
+          - "set"
+          - "--auto-download-attachments"
+          - "false"
+        assert:
+          - "body.auto_download_attachments == false"
+
+      - step: cli
+        env:
+          BIOME_INBOX_DIR: "{{ vars.tmp_dir }}/inbox-disabled"
+        args:
+          - "message"
+          - "inbox"
+          - "--session"
+          - "codex-sess"
+        assert:
+          - 'body.threads[0].messages[0].metadata.attachments[0].filename == "fix.patch"'
+          - "body.threads[0].messages[0].metadata.attachments[0].local_path == null"
+
+      - step: cli
+        args:
+          - "config"
+          - "set"
+          - "--auto-download-attachments"
+          - "true"
+        assert:
+          - "body.auto_download_attachments == true"
+
+      - step: cli
+        env:
+          BIOME_INBOX_DIR: "{{ vars.tmp_dir }}/inbox"
+        args:
+          - "message"
+          - "inbox"
+          - "--session"
+          - "codex-sess"
+        save:
+          auto_downloaded_path: "body.threads[0].messages[0].metadata.attachments[0].local_path"
+        assert:
+          - 'body.threads[0].messages[0].content == "Here is the pool fix patch"'
+          - 'body.threads[0].messages[0].metadata.attachments[0].filename == "fix.patch"'
+          - 'body.threads[0].messages[0].metadata.attachments[0].local_path == vars.msg_att_source_path'
+          - "body.threads[0].messages[0].metadata.attachments[0].reused_local == true"
+
+      - step: cli
+        temp_files:
+          fix_patch:
+            filename: "fix.patch"
+            content: "locally modified after send — hash no longer matches uploaded snapshot\n"
+        env:
+          BIOME_INBOX_DIR: "{{ vars.tmp_dir }}/inbox-modified"
+        args:
+          - "message"
+          - "inbox"
+          - "--session"
+          - "codex-sess"
+        assert:
+          - 'body.threads[0].messages[0].metadata.attachments[0].filename == "fix.patch"'
+          - 'body.threads[0].messages[0].metadata.attachments[0].reused_local == null'
+          - 'body.threads[0].messages[0].metadata.attachments[0].local_path contains "inbox-modified"'
+          - 'body.threads[0].messages[0].metadata.attachments[0].local_path ends_with "/fix.patch"'
+
+      - step: cli
+        env:
+          BIOME_INBOX_DIR: "{{ vars.tmp_dir }}/inbox-hook"
+        stdin: '{"session_id":"codex-sess"}'
+        args:
+          - "plugin"
+          - "hook"
+          - "codex"
+          - "pre-invocation"
+        assert:
+          - 'body.hookSpecificOutput.additionalContext contains "Here is the pool fix patch"'
+          - 'body.hookSpecificOutput.additionalContext contains "Attached file (fix.patch):"'
+          - 'body.hookSpecificOutput.additionalContext contains "/fix.patch"'
+
+      - step: cli
+        args:
+          - "stream"
+          - "--once"
+          - "--json"
+        assert:
+          - "len(body.items) >= 4"
+          - 'body.cursor != ""'
+
+      - step: cli
+        args:
+          - "server"
+          - "stop"
+          - "--port"
+          - "17429"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+        assert:
+          - "body.stopped == true"

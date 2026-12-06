@@ -1,0 +1,199 @@
+name: "Multi-Server CLI Profiles, Repo Server Pinning & Smart Onboarding Specs"
+description: "Verifies global multi-server profiles in ~/.config/biome/config.toml (bio server list/use/current/remove), per-server credential isolation, .biome.toml server_url + team_id pinning, email-derived vs blank personal team name suggestions, and Slack provider installation during setup."
+cases:
+  - name: "Ratatui TUI focuses empty Server URL input when no server is configured yet"
+    kind: setup_tui_check
+    step: "auth"
+    server_url: ""
+    expect_contains:
+      - "Server URL: _"
+      - "(e.g. https://biome.acme.com)"
+    expect_not_contains:
+      - "127.0.0.1:8080"
+
+  - name: "Ratatui TUI leaves Team Name blank for personal email addresses (no hardcoded Engineering default)"
+    kind: setup_tui_check
+    step: "team"
+    user_email: "alice@gmail.com"
+    expect_contains:
+      - "Team Name: _"
+      - "(type your organization or team name)"
+    expect_not_contains:
+      - "Engineering"
+      - "engineering"
+      - "Gmail"
+
+  - name: "Ratatui TUI pre-fills Team Name from hyphenated work email domain"
+    kind: setup_tui_check
+    step: "team"
+    user_email: "founder@acme-labs.io"
+    expect_contains:
+      - "Team Name: Acme Labs_"
+      - "(slug: acme-labs)"
+    expect_not_contains:
+      - "Engineering"
+
+  - name: "Multi-server profiles store independent credentials, switch via bio server use, pin server_url in .biome.toml, and preserve profiles across bio setup"
+    kind: http_scenario
+    steps:
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        args:
+          - "auth"
+          - "login"
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--dev-email"
+          - "user-a@alpha.io"
+        assert:
+          - 'stdout contains "user-a@alpha.io"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        args:
+          - "setup"
+          - "--non-interactive"
+          - "--server"
+          - "{{ vars.server_url }}/"
+          - "--dev-email"
+          - "founder@nova-corp.io"
+          - "--slack-provider"
+          - "--plugin"
+          - "none"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/multi-config.toml"
+        save:
+          nova_team_id: "body.team.id"
+          nova_server: "body.server_url"
+        assert:
+          - "body.team_created == true"
+          - 'body.team.name == "Nova Corp"'
+          - 'body.team.slug == "nova-corp"'
+          - '"github" in body.installed_providers'
+          - '"slack" in body.installed_providers'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        args:
+          - "auth"
+          - "login"
+          - "--server"
+          - "{{ vars.server_url_alt }}"
+          - "--dev-email"
+          - "user-b@beta.io"
+        assert:
+          - 'stdout contains "user-b@beta.io"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        args:
+          - "server"
+          - "list"
+        assert:
+          - "len(body.servers) == 2"
+          - 'body.active_server == vars.server_url_alt'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        args:
+          - "auth"
+          - "whoami"
+        assert:
+          - 'body.email == "user-b@beta.io"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        args:
+          - "auth"
+          - "whoami"
+          - "--server"
+          - "{{ vars.server_url }}"
+        assert:
+          - 'body.email == "founder@nova-corp.io"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        args:
+          - "server"
+          - "use"
+          - "127.0.0.1"
+        assert:
+          - 'body.active_server == vars.server_url'
+          - 'body.user_email == "founder@nova-corp.io"'
+          - 'body.default_team_id == vars.nova_team_id'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        args:
+          - "auth"
+          - "whoami"
+        assert:
+          - 'body.email == "founder@nova-corp.io"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        temp_files:
+          repo_placeholder:
+            filename: "pinned-repo/README.md"
+            content: "pinned"
+        args:
+          - "team"
+          - "pin"
+          - "nova-corp"
+          - "--dir"
+          - "{{ vars.tmp_dir }}/pinned-repo"
+          - "--file"
+        assert:
+          - 'body.pinned == true'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        args:
+          - "server"
+          - "use"
+          - "localhost"
+        assert:
+          - 'body.user_email == "user-b@beta.io"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        args:
+          - "server"
+          - "current"
+          - "--dir"
+          - "{{ vars.tmp_dir }}/pinned-repo"
+        assert:
+          - 'body.source == "repo_file"'
+          - 'body.server_url == vars.server_url'
+          - 'body.user_email == "founder@nova-corp.io"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        args:
+          - "server"
+          - "remove"
+          - "localhost"
+        assert:
+          - 'body.active_server == vars.server_url'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/multi-config.toml"
+        args:
+          - "server"
+          - "list"
+        assert:
+          - "len(body.servers) == 1"
+          - 'body.active_server == vars.server_url'

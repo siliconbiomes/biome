@@ -1,0 +1,233 @@
+name: "Async Webhook Embedding, Slack Thread Scribe Rollup & Event Vector TTL Specs"
+description: "Verifies that provider webhooks ack immediately in async_webhook_embedding mode without blocking on embeddings, Pub/Sub processing embeds raw events with TTL and rolls multi-message Slack threads into a single durable thread_summary embedding, and TTL purge removes expired raw event vectors while keeping thread summaries searchable."
+cases:
+  - name: "Webhooks ack immediately without sync embedding, Pub/Sub embeds with TTL + rolls up Slack thread into 1 Scribe summary vector, and TTL purge preserves the rolled-up thread summary"
+    kind: http_scenario
+    server_config:
+      async_webhook_embedding: true
+      event_embedding_ttl_seconds: 3600
+      slack_thread_rollup: true
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "ops@acme.io"
+          display_name: "Ops Owner"
+        expect_status: 200
+        save:
+          token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          slug: "scale-ops"
+          name: "Scale Ops"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/secrets"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          name: "SLACK_SIGNING_SECRET"
+          value: "scale-slack-secret"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/providers"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          enabled: true
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Provider
+            metadata:
+              slug: slack
+              name: Slack
+            spec:
+              source:
+                type: webhook
+                signature:
+                  header: x-slack-signature
+                  algorithm: hmac-sha256
+                  timestampHeader: x-slack-request-timestamp
+                  signatureVersion: "v0"
+                  prefix: "v0="
+                  secretRef: SLACK_SIGNING_SECRET
+              pubsub:
+                topic: biome-events
+              rules:
+                - name: slack-channel-message
+                  when: 'payload.type == "event_callback" && payload.event.type == "message"'
+                  extract:
+                    eventType: '"slack.message"'
+                    externalId: 'payload.event.ts'
+                    actor: 'payload.event.user ?? "slack-user"'
+                    title: '`Slack message in #{{ payload.event.channel }}`'
+                    summary: 'payload.event.text ?? ""'
+                    tags: '["slack", "channel", payload.event.channel]'
+                    metadata:
+                      channel: 'payload.event.channel'
+                      ts: 'payload.event.ts'
+                      thread_ts: 'payload.event.thread_ts ?? payload.event.ts'
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/slack"
+        headers:
+          x-slack-request-timestamp: "1700010001"
+        hmac_sha256:
+          header: "x-slack-signature"
+          prefix: "v0="
+          secret: "scale-slack-secret"
+          timestamp: "1700010001"
+          version: "v0"
+        body:
+          type: "event_callback"
+          event:
+            type: "message"
+            channel: "C_INCIDENTS"
+            user: "U_ALICE"
+            text: "Postgres pgbouncer pool saturated on checkout cluster"
+            ts: "1700010001.0001"
+        expect_status: 201
+        assert:
+          - 'body.embedding_mode == "async"'
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/search?q=pgbouncer+checkout&provider=slack"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        assert:
+          - "len(body.hits) == 0"
+
+      - step: drain_pubsub
+        expect_processed: 1
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/search?q=pgbouncer+checkout&provider=slack&kind=thread_summary"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        save:
+          thread_summary_id: "body.hits[0].item_id"
+        assert:
+          - "len(body.hits) == 1"
+          - 'body.hits[0].item_kind == "thread_summary"'
+          - 'body.hits[0].title == "Thread in #C_INCIDENTS (1 message)"'
+          - "body.hits[0].valid_until == null"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/search?q=pgbouncer+checkout&provider=slack&kind=event"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        assert:
+          - "len(body.hits) == 1"
+          - "body.hits[0].valid_until != null"
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/slack"
+        headers:
+          x-slack-request-timestamp: "1700010002"
+        hmac_sha256:
+          header: "x-slack-signature"
+          prefix: "v0="
+          secret: "scale-slack-secret"
+          timestamp: "1700010002"
+          version: "v0"
+        body:
+          type: "event_callback"
+          event:
+            type: "message"
+            channel: "C_INCIDENTS"
+            user: "U_BOB"
+            text: "Mitigated by bumping max_client_conn to 500 and draining stale replicas"
+            ts: "1700010002.0002"
+            thread_ts: "1700010001.0001"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/slack"
+        headers:
+          x-slack-request-timestamp: "1700010003"
+        hmac_sha256:
+          header: "x-slack-signature"
+          prefix: "v0="
+          secret: "scale-slack-secret"
+          timestamp: "1700010003"
+          version: "v0"
+        body:
+          type: "event_callback"
+          event:
+            type: "message"
+            channel: "C_INCIDENTS"
+            user: "U_CAROL"
+            text: "Latency recovered to 14ms p99 after failover"
+            ts: "1700010003.0003"
+            thread_ts: "1700010001.0001"
+        expect_status: 201
+
+      - step: drain_pubsub
+        expect_processed: 2
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/search?q=max_client_conn+failover+pgbouncer&provider=slack&kind=thread_summary"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        assert:
+          - "len(body.hits) == 1"
+          - 'body.hits[0].item_id == vars.thread_summary_id'
+          - 'body.hits[0].title == "Thread in #C_INCIDENTS (3 messages)"'
+          - 'body.hits[0].snippet contains "U_BOB"'
+          - 'body.hits[0].snippet contains "U_CAROL"'
+          - "body.hits[0].valid_until == null"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/embeddings/purge"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          as_of: "2099-01-01T00:00:00Z"
+        expect_status: 200
+        assert:
+          - "body.purged == 3"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/search?q=pgbouncer+checkout&provider=slack&kind=event"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        assert:
+          - "len(body.hits) == 0"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/search?q=pgbouncer+failover+max_client_conn&provider=slack"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        assert:
+          - "len(body.hits) == 1"
+          - 'body.hits[0].item_kind == "thread_summary"'
+          - 'body.hits[0].item_id == vars.thread_summary_id'

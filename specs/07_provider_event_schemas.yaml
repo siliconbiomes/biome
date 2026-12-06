@@ -1,0 +1,259 @@
+name: "Provider Event Schemas & Multi-Rule Fan-Out Specs"
+description: "Validates typed event schemas declared in provider YAML (required fields, types, enums, strictEvents) and matchMode: all fan-out."
+cases:
+  - name: "Rejects provider YAML with unsupported field type in event schema"
+    kind: provider_eval
+    provider_yaml: |
+      apiVersion: biomes.dev/v1
+      kind: Provider
+      metadata:
+        slug: bad-schema
+        name: Bad Schema Provider
+      spec:
+        source:
+          type: webhook
+        events:
+          custom.ping:
+            fields:
+              count:
+                type: timestamp_invalid
+                required: true
+        rules:
+          - name: ping
+            when: "true"
+            extract:
+              eventType: '"custom.ping"'
+              actor: '"bot"'
+              title: '"ping"'
+    expect_error: "unsupported type"
+
+  - name: "Rejects undeclared event type when strictEvents is enabled"
+    kind: provider_eval
+    provider_yaml: |
+      apiVersion: biomes.dev/v1
+      kind: Provider
+      metadata:
+        slug: linear-strict
+        name: Linear Strict
+      spec:
+        source:
+          type: webhook
+        events:
+          linear.issue.created:
+            fields:
+              issue_key:
+                type: string
+                required: true
+        rules:
+          - name: any-event
+            when: "true"
+            extract:
+              eventType: '"linear.issue." + payload.action'
+              actor: '"bot"'
+              title: '"Linear event"'
+              metadata:
+                issue_key: 'payload.key'
+    payload:
+      action: "deleted"
+      key: "ENG-12"
+    expect_error: "not declared"
+
+  - name: "Rejects event missing a required metadata field"
+    kind: provider_eval
+    provider_yaml: |
+      apiVersion: biomes.dev/v1
+      kind: Provider
+      metadata:
+        slug: deploy-strict
+        name: Deploy Strict
+      spec:
+        source:
+          type: webhook
+        events:
+          deploy.finished:
+            fields:
+              env:
+                type: string
+                required: true
+                enum: ["dev", "staging", "prod"]
+              duration_ms:
+                type: integer
+                required: true
+        rules:
+          - name: deploy
+            when: "true"
+            extract:
+              eventType: '"deploy.finished"'
+              actor: '"ci"'
+              title: '"Deploy finished"'
+              metadata:
+                env: 'payload.env'
+                duration_ms: 'payload.duration_ms'
+    payload:
+      env: "prod"
+    expect_error: "missing required metadata field"
+
+  - name: "Rejects event with wrong metadata field type"
+    kind: provider_eval
+    provider_yaml: |
+      apiVersion: biomes.dev/v1
+      kind: Provider
+      metadata:
+        slug: deploy-type
+        name: Deploy Type Check
+      spec:
+        source:
+          type: webhook
+        events:
+          deploy.finished:
+            fields:
+              duration_ms:
+                type: integer
+                required: true
+        rules:
+          - name: deploy
+            when: "true"
+            extract:
+              eventType: '"deploy.finished"'
+              actor: '"ci"'
+              title: '"Deploy finished"'
+              metadata:
+                duration_ms: 'payload.duration_ms'
+    payload:
+      duration_ms: "not-a-number"
+    expect_error: "expected type `integer`"
+
+  - name: "Rejects event with disallowed enum value"
+    kind: provider_eval
+    provider_yaml: |
+      apiVersion: biomes.dev/v1
+      kind: Provider
+      metadata:
+        slug: deploy-enum
+        name: Deploy Enum Check
+      spec:
+        source:
+          type: webhook
+        events:
+          deploy.finished:
+            fields:
+              env:
+                type: string
+                required: true
+                enum: ["staging", "prod"]
+        rules:
+          - name: deploy
+            when: "true"
+            extract:
+              eventType: '"deploy.finished"'
+              actor: '"ci"'
+              title: '"Deploy finished"'
+              metadata:
+                env: 'payload.env'
+    payload:
+      env: "sandbox"
+    expect_error: "not in allowed enum"
+
+  - name: "Accepts valid typed event matching schema and supports matchMode: all fan-out over HTTP"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "schema@acme.io"
+          display_name: "Schema Tester"
+        expect_status: 200
+        save:
+          token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          slug: "schema-team"
+          name: "Schema Team"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/providers"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          enabled: true
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Provider
+            metadata:
+              slug: release-bot
+              name: Release Bot
+            spec:
+              source:
+                type: webhook
+              matchMode: all
+              events:
+                release.published:
+                  fields:
+                    version:
+                      type: string
+                      required: true
+                    env:
+                      type: string
+                      required: true
+                      enum: ["staging", "prod"]
+                release.audit:
+                  fields:
+                    version:
+                      type: string
+                      required: true
+              rules:
+                - name: release-event
+                  when: 'payload.kind == "release"'
+                  extract:
+                    eventType: '"release.published"'
+                    actor: 'payload.author'
+                    title: '`Release {{ payload.version }} to {{ payload.env }}`'
+                    tags: '["release", payload.env]'
+                    metadata:
+                      version: 'payload.version'
+                      env: 'payload.env'
+                - name: audit-event
+                  when: 'payload.kind == "release" && payload.env == "prod"'
+                  extract:
+                    eventType: '"release.audit"'
+                    actor: 'payload.author'
+                    title: '`Prod audit for {{ payload.version }}`'
+                    tags: '["audit", "prod"]'
+                    metadata:
+                      version: 'payload.version'
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/release-bot"
+        body:
+          kind: "release"
+          author: "deployer"
+          version: "v3.1.0"
+          env: "invalid-env"
+        expect_status: 400
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/release-bot"
+        body:
+          kind: "release"
+          author: "deployer"
+          version: "v3.1.0"
+          env: "prod"
+        expect_status: 201
+        assert:
+          - "body.ingested == 2"
+          - "len(body.events) == 2"
+          - 'body.events[0].event_type == "release.published"'
+          - 'body.events[1].event_type == "release.audit"'

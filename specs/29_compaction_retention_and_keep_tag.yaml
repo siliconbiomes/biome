@@ -1,0 +1,455 @@
+name: "Compaction, Tiered Retention, Per-Provider retentionDays & keep Tag Specs"
+description: "Verifies tiered retention compaction, per-provider retentionDays (including 0 = keep forever), keep tag immunity on notes/attachments, dry-run preview, RBAC, and CLI bio compact / bio note keep."
+cases:
+  - name: "Tiered compaction respects per-provider retentionDays, keep tag immunity, dry-run preview, and manager RBAC"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "owner@compaction.dev"
+          display_name: "Owner"
+        expect_status: 200
+        save:
+          owner_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "member@compaction.dev"
+          display_name: "Member"
+        expect_status: 200
+        save:
+          member_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          slug: "compact-team"
+          name: "Compact Team"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/members"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          email: "member@compaction.dev"
+          role: "member"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/compact"
+        headers:
+          Authorization: "Bearer {{ vars.member_token }}"
+        body:
+          dry_run: true
+        expect_status: 403
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/providers"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Provider
+            metadata:
+              slug: noisy-ci
+              name: Noisy CI
+            spec:
+              source:
+                type: webhook
+              retentionDays: 7
+              strictEvents: false
+              rules:
+                - name: build
+                  when: 'payload.status == "failed"'
+                  extract:
+                    eventType: ci.failed
+                    actor: '`ci`'
+                    title: '`CI failed: ${payload.job}`'
+                    summary: '`job ${payload.job}`'
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/providers"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Provider
+            metadata:
+              slug: audit-releases
+              name: Audit Releases
+            spec:
+              source:
+                type: webhook
+              retentionDays: 0
+              strictEvents: false
+              rules:
+                - name: release
+                  when: 'payload.kind == "release"'
+                  extract:
+                    eventType: release.published
+                    actor: '`release-bot`'
+                    title: '`Release ${payload.tag}`'
+                    summary: '`Published ${payload.tag}`'
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/providers"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Provider
+            metadata:
+              slug: standard-hook
+              name: Standard Hook
+            spec:
+              source:
+                type: webhook
+              strictEvents: false
+              rules:
+                - name: ping
+                  when: 'payload.kind == "ping"'
+                  extract:
+                    eventType: hook.ping
+                    actor: '`bot`'
+                    title: '`Ping ${payload.id}`'
+                    summary: '`Ping`'
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/noisy-ci"
+        body:
+          status: "failed"
+          job: "lint-1"
+        expect_status: 201
+        save:
+          noisy_event_id: "body.events[0].id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/audit-releases"
+        body:
+          kind: "release"
+          tag: "v1.0.0"
+        expect_status: 201
+        save:
+          audit_event_id: "body.events[0].id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/standard-hook"
+        body:
+          kind: "ping"
+          id: "p1"
+        expect_status: 201
+        save:
+          standard_event_id: "body.events[0].id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/notes"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          title: "Permanent architecture ADR"
+          content: "Always keep this active note forever."
+          tags: ["architecture"]
+        expect_status: 201
+        save:
+          active_note_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/notes"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          title: "Old draft v1"
+          content: "Superseded note without keep tag"
+          tags: ["draft"]
+        expect_status: 201
+        save:
+          old_disposable_note_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/notes/{{ vars.old_disposable_note_id }}/attachments"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        multipart_file:
+          filename: "disposable.txt"
+          content_type: "text/plain"
+          content: "will be cleaned up"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/notes"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          title: "New draft v2"
+          content: "Replaces old draft v1"
+          supersedes_note_id: "{{ vars.old_disposable_note_id }}"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/notes"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          title: "Historical compliance snapshot"
+          content: "Superseded later, but protected with keep tag"
+          tags: ["compliance"]
+        expect_status: 201
+        save:
+          kept_note_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/notes/{{ vars.kept_note_id }}/attachments"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        multipart_file:
+          filename: "evidence.txt"
+          content_type: "text/plain"
+          content: "must survive compaction"
+        expect_status: 201
+        save:
+          kept_att_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/notes"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          title: "Updated compliance snapshot"
+          content: "Supersedes historical snapshot"
+          supersedes_note_id: "{{ vars.kept_note_id }}"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/notes/{{ vars.kept_note_id }}/keep"
+        headers:
+          Authorization: "Bearer {{ vars.member_token }}"
+        body:
+          keep: true
+        expect_status: 200
+        assert:
+          - '"keep" in body.tags'
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/notes"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          title: "Ephemeral message attachments"
+          content: "Attached files: temp.patch"
+          tags: ["attachment", "message"]
+          metadata:
+            message_attachment_bundle: true
+        expect_status: 201
+        save:
+          bundle_note_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/compact"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          dry_run: true
+          as_of: "2035-01-01T00:00:00Z"
+        expect_status: 200
+        assert:
+          - "body.dry_run == true"
+          - "body.events_removed >= 2"
+          - "body.events_kept_by_provider == 1"
+          - "body.notes_removed == 2"
+          - "body.attachments_removed == 1"
+          - "body.notes_kept_by_tag == 1"
+          - "body.blobs_removed >= 5"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/notes/{{ vars.old_disposable_note_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        expect_status: 200
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/compact"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        body:
+          dry_run: false
+          as_of: "2035-01-01T00:00:00Z"
+        expect_status: 200
+        assert:
+          - "body.dry_run == false"
+          - "body.events_removed >= 2"
+          - "body.events_kept_by_provider == 1"
+          - "body.notes_removed == 2"
+          - "body.attachments_removed == 1"
+          - "body.notes_kept_by_tag == 1"
+          - "body.blobs_removed >= 5"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/events/{{ vars.noisy_event_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        expect_status: 404
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/events/{{ vars.standard_event_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        expect_status: 404
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/events/{{ vars.audit_event_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        expect_status: 200
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/notes/{{ vars.old_disposable_note_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        expect_status: 404
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/notes/{{ vars.bundle_note_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        expect_status: 404
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/notes/{{ vars.active_note_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        expect_status: 200
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/notes/{{ vars.kept_note_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        expect_status: 200
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/notes/{{ vars.kept_note_id }}/attachments/{{ vars.kept_att_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.owner_token }}"
+        expect_status: 200
+
+  - name: "CLI bio note keep and bio compact work end-to-end including local inbox cleanup"
+    kind: http_scenario
+    steps:
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "auth"
+          - "login"
+          - "--dev-email"
+          - "cli-compact@biomes.dev"
+        expect_exit_code: 0
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "team"
+          - "create"
+          - "CLI Compact"
+          - "--slug"
+          - "cli-compact"
+        save:
+          team_id: "body.id"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "note"
+          - "write"
+          - "--title"
+          - "CLI protected note"
+          - "--message"
+          - "Important runbook"
+        save:
+          note_id: "body.note.id"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "note"
+          - "keep"
+          - "{{ vars.note_id }}"
+        assert:
+          - '"keep" in body.tags'
+
+      - step: cli
+        temp_files:
+          old_inbox:
+            filename: "inbox-test/sess/msg/old.log"
+            content: "cached inbox attachment"
+        env:
+          BIOME_INBOX_DIR: "{{ vars.tmp_dir }}/inbox-test"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "compact"
+          - "--dry-run"
+          - "--older-than"
+          - "0s"
+        assert:
+          - "body.dry_run == true"
+          - "body.local_inbox_files_removed == 1"
+
+      - step: cli
+        env:
+          BIOME_INBOX_DIR: "{{ vars.tmp_dir }}/inbox-test"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "compact"
+          - "--older-than"
+          - "0s"
+        assert:
+          - "body.dry_run == false"
+          - "body.local_inbox_files_removed == 1"

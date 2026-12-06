@@ -1,0 +1,32 @@
+[package]
+name = "biome-spec-runner"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+
+[[bin]]
+name = "spec-runner"
+path = "src/main.rs"
+
+[build-dependencies]
+enforcer.workspace = true
+
+[dependencies]
+enforcer.workspace = true
+biome-core.workspace = true
+biome-dsl.workspace = true
+biome-storage.workspace = true
+biome-server.workspace = true
+biome-cli.workspace = true
+tokio.workspace = true
+axum.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+hex.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+uuid.workspace = true

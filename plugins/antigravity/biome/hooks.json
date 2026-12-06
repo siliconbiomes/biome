@@ -1,0 +1,18 @@
+{
+  "biome-session-sync": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bio plugin hook antigravity session-start",
+        "timeout": 15
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "bio plugin hook antigravity pre-invocation",
+        "timeout": 10
+      }
+    ]
+  }
+}

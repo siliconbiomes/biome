@@ -1,0 +1,71 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/enforcer",
+    "crates/core",
+    "crates/dsl",
+    "crates/storage",
+    "crates/server",
+    "crates/cli",
+    "crates/spec-runner",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+enforcer = { path = "crates/enforcer" }
+biome-core = { path = "crates/core" }
+biome-dsl = { path = "crates/dsl" }
+biome-storage = { path = "crates/storage" }
+biome-server = { path = "crates/server" }
+biome-cli = { path = "crates/cli" }
+
+tokio = { version = "1.42", features = ["full"] }
+axum = { version = "0.8", features = ["multipart"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+pest = "2.7"
+pest_derive = "2.7"
+regex = "1.11"
+toml = "0.8"
+
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
+
+jsonwebtoken = "9.3"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.8"
+
+uuid = { version = "1.11", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2.0"
+anyhow = "1.0"
+async-trait = "0.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+dirs = "5.0"
+url = "2.5"
+crossterm = "0.28"
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "symbols"
+lto = false
+
+[profile.dist]
+inherits = "release"
+lto = "thin"

@@ -1,0 +1,233 @@
+apiVersion: biomes.dev/v1
+kind: Provider
+metadata:
+  slug: github
+  name: GitHub
+  description: Pulls PR, push, review comment, and GitHub Actions CI run events from GitHub webhooks into Biome
+spec:
+  source:
+    type: webhook
+    signature:
+      header: x-hub-signature-256
+      algorithm: hmac-sha256
+      secretRef: GITHUB_WEBHOOK_SECRET
+      prefix: "sha256="
+  auth:
+    kind: oauth2
+    authorizeUrl: https://github.com/login/oauth/authorize
+    tokenUrl: https://github.com/login/oauth/access_token
+    scopes: ["admin:repo_hook", "repo"]
+    clientIdSecretRef: GITHUB_OAUTH_CLIENT_ID
+    clientSecretRef: GITHUB_OAUTH_CLIENT_SECRET
+    saveTokenAs: GITHUB_TOKEN
+    tokenField: access_token
+  connect:
+    webhookSecretRef: GITHUB_WEBHOOK_SECRET
+    params:
+      repo:
+        required: true
+        description: "GitHub repository in owner/repo format (e.g. siliconbiomes/biome)"
+    token:
+      secretRef: GITHUB_TOKEN
+      envVar: GITHUB_TOKEN
+      cliFallback: ["gh", "auth", "token"]
+    register:
+      method: POST
+      url: 'https://api.github.com/repos/{{ params.repo }}/hooks'
+      headers:
+        Authorization: 'Bearer {{ auth_token }}'
+        Accept: application/vnd.github+json
+        X-GitHub-Api-Version: "2022-11-28"
+      body:
+        name: web
+        active: true
+        events: ["pull_request", "pull_request_review_comment", "push", "workflow_run"]
+        config:
+          url: '{{ webhook_url }}'
+          content_type: json
+          secret: '{{ webhook_secret }}'
+          insecure_ssl: "0"
+      remoteIdExpr: 'str(response.id)'
+    manualInstructions: |
+      Open https://github.com/{{ params.repo }}/settings/hooks/new
+      - Payload URL: {{ webhook_url }}
+      - Content type: application/json
+      - Secret: {{ webhook_secret }}
+      - Events: Pull requests, Pull request review comments, Pushes, Workflow runs
+  pubsub:
+    topic: biome-events
+  events:
+    github.pr.opened:
+      description: A GitHub pull request was opened
+      fields:
+        repo:
+          type: string
+          required: true
+        branch:
+          type: string
+          required: true
+        base_branch:
+          type: string
+          required: true
+        url:
+          type: string
+          required: true
+        merged:
+          type: boolean
+          required: false
+    github.pr.synchronize:
+      description: New commits were pushed to an open PR
+      fields:
+        repo:
+          type: string
+          required: true
+        branch:
+          type: string
+          required: true
+    github.pr.reopened:
+      description: A closed PR was reopened
+      fields:
+        repo:
+          type: string
+          required: true
+    github.pr.closed:
+      description: A PR was closed or merged
+      fields:
+        repo:
+          type: string
+          required: true
+        merged:
+          type: boolean
+          required: false
+    github.pr.review_comment:
+      description: A review comment was posted on a pull request
+      fields:
+        repo:
+          type: string
+          required: true
+        path:
+          type: string
+          required: false
+        url:
+          type: string
+          required: false
+    github.push:
+      description: Commits pushed to a branch
+      fields:
+        repo:
+          type: string
+          required: true
+        ref:
+          type: string
+          required: true
+        commit_count:
+          type: integer
+          required: true
+    github.ci.failed:
+      description: A GitHub Actions workflow run failed or timed out
+      fields:
+        repo:
+          type: string
+          required: true
+        workflow:
+          type: string
+          required: true
+        branch:
+          type: string
+          required: true
+        conclusion:
+          type: string
+          required: true
+        url:
+          type: string
+          required: false
+    github.ci.completed:
+      description: A GitHub Actions workflow run succeeded
+      fields:
+        repo:
+          type: string
+          required: true
+        workflow:
+          type: string
+          required: true
+        branch:
+          type: string
+          required: true
+        conclusion:
+          type: string
+          required: true
+        url:
+          type: string
+          required: false
+  rules:
+    - name: github-pull-request
+      when: 'headers["x-github-event"] == "pull_request" && payload.action in ["opened", "synchronize", "reopened", "closed"]'
+      extract:
+        eventType: '"github.pr." + payload.action'
+        externalId: 'str(payload.pull_request.id)'
+        actor: 'payload.pull_request.user.login'
+        title: '`PR #{{ payload.number }}: {{ payload.pull_request.title }}`'
+        summary: 'payload.pull_request.body ?? ""'
+        tags: '["github", "pr", payload.repository.name, payload.pull_request.base.ref]'
+        metadata:
+          repo: 'payload.repository.full_name'
+          branch: 'payload.pull_request.head.ref'
+          base_branch: 'payload.pull_request.base.ref'
+          url: 'payload.pull_request.html_url'
+          merged: 'payload.pull_request.merged ?? false'
+    - name: github-pr-review-comment
+      when: 'headers["x-github-event"] == "pull_request_review_comment" && payload.action == "created"'
+      extract:
+        eventType: '"github.pr.review_comment"'
+        externalId: 'str(payload.comment.id)'
+        actor: 'payload.comment.user.login'
+        title: '`PR #{{ payload.pull_request.number }} review ({{ payload.comment.path ?? "diff" }})`'
+        summary: 'payload.comment.body ?? ""'
+        tags: '["github", "pr", "review", payload.repository.name]'
+        metadata:
+          repo: 'payload.repository.full_name'
+          path: 'payload.comment.path ?? ""'
+          url: 'payload.comment.html_url ?? ""'
+    - name: github-push
+      when: 'headers["x-github-event"] == "push" && len(payload.commits) > 0'
+      extract:
+        eventType: '"github.push"'
+        externalId: 'payload.after'
+        actor: 'payload.pusher.name'
+        title: '`Push to {{ replace(payload.ref, "refs/heads/", "") }} ({{ len(payload.commits) }} commits)`'
+        summary: 'payload.head_commit.message ?? ""'
+        tags: '["github", "push", payload.repository.name]'
+        metadata:
+          repo: 'payload.repository.full_name'
+          ref: 'payload.ref'
+          commit_count: 'len(payload.commits)'
+    - name: github-workflow-run-failed
+      when: 'headers["x-github-event"] == "workflow_run" && payload.action == "completed" && payload.workflow_run.conclusion in ["failure", "timed_out", "action_required"]'
+      extract:
+        eventType: '"github.ci.failed"'
+        externalId: 'str(payload.workflow_run.id) + ":" + payload.workflow_run.conclusion'
+        actor: 'payload.workflow_run.actor.login ?? payload.sender.login ?? "github-actions"'
+        title: '`CI FAILED: {{ payload.workflow_run.name ?? "Workflow" }} #{{ payload.workflow_run.run_number }} on {{ payload.workflow_run.head_branch ?? "unknown" }}`'
+        summary: '`{{ payload.workflow_run.display_title ?? "" }} ({{ payload.workflow_run.conclusion }})`'
+        tags: '["github", "ci", "failed", payload.repository.name]'
+        metadata:
+          repo: 'payload.repository.full_name'
+          workflow: 'payload.workflow_run.name ?? "Workflow"'
+          branch: 'payload.workflow_run.head_branch ?? ""'
+          conclusion: 'payload.workflow_run.conclusion'
+          url: 'payload.workflow_run.html_url ?? ""'
+    - name: github-workflow-run-passed
+      when: 'headers["x-github-event"] == "workflow_run" && payload.action == "completed" && payload.workflow_run.conclusion == "success"'
+      extract:
+        eventType: '"github.ci.completed"'
+        externalId: 'str(payload.workflow_run.id) + ":success"'
+        actor: 'payload.workflow_run.actor.login ?? payload.sender.login ?? "github-actions"'
+        title: '`CI passed: {{ payload.workflow_run.name ?? "Workflow" }} #{{ payload.workflow_run.run_number }} on {{ payload.workflow_run.head_branch ?? "unknown" }}`'
+        summary: 'payload.workflow_run.display_title ?? ""'
+        tags: '["github", "ci", "passed", payload.repository.name]'
+        metadata:
+          repo: 'payload.repository.full_name'
+          workflow: 'payload.workflow_run.name ?? "Workflow"'
+          branch: 'payload.workflow_run.head_branch ?? ""'
+          conclusion: 'payload.workflow_run.conclusion'
+          url: 'payload.workflow_run.html_url ?? ""'

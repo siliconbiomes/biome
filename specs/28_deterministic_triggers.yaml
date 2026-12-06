@@ -1,0 +1,360 @@
+name: "Deterministic YAML Triggers & Stop-After-Match Specs"
+description: "Verifies deterministic CoordinatorRule YAML triggers with stopAfterMatch and extensible actions (e.g. spawn_worker) run deterministically before the LLM Coordinator and short-circuit fallback when stopAfterMatch is true."
+cases:
+  - name: "Deterministic incident.io trigger fires action and short-circuits LLM Coordinator when stopAfterMatch is true"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "oncall@acme.dev"
+          display_name: "OnCall Lead"
+        expect_status: 200
+        save:
+          token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          slug: "sre-triggers"
+          name: "SRE Triggers"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          enabled: true
+          llm_mode: "always"
+        expect_status: 200
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          team_ids: ["{{ vars.team_id }}"]
+          session_key: "sre-active-sess"
+          agent_name: "SRE Agent"
+          harness: "claude-code"
+          turn:
+            role: "assistant"
+            prompt: "Watch incident alerts"
+            response: "Monitoring payment API latency and database outage incidents."
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/providers"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Provider
+            metadata:
+              slug: incident-io
+              name: incident.io
+            spec:
+              source:
+                type: webhook
+              rules:
+                - name: incident_created
+                  when: 'payload.event_type == "public_incident.incident_created_v2"'
+                  extract:
+                    eventType: '"incident.created"'
+                    externalId: 'payload.incident.id'
+                    actor: 'payload.incident.creator'
+                    title: 'payload.incident.name'
+                    summary: 'payload.incident.summary'
+                    tags: '["incident", payload.incident.severity]'
+                    metadata:
+                      severity: 'payload.incident.severity'
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/rules"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: CoordinatorRule
+            metadata:
+              slug: incident-sev1-triage
+              name: Auto-triage SEV1 incidents
+            spec:
+              on:
+                - provider
+              when: 'event.provider_slug == "incident-io" && event.event_type == "incident.created" && event.metadata.severity == "critical"'
+              stopAfterMatch: true
+              actions:
+                - type: spawn_worker
+                  harness: claude-code
+                  approvalRequired: false
+                  maxCostUsd: 2.50
+                  title: "SEV1 Triage: {{ event.title }}"
+                  prompt: "Triage SEV1 incident {{ event.title }}: {{ event.summary }}"
+        expect_status: 201
+        assert:
+          - 'body.slug == "incident-sev1-triage"'
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/incident-io"
+        body:
+          event_type: "public_incident.incident_created_v2"
+          incident:
+            id: "inc-9001"
+            creator: "pager"
+            name: "Payment API 500 spike"
+            summary: "5xx error rate exceeded 25% on checkout"
+            severity: "critical"
+        expect_status: 201
+
+      - step: drain_pubsub
+        expect_min_processed: 1
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/dispatches"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        assert:
+          - "len(body.dispatches) == 1"
+          - 'body.dispatches[0].rule_slug == "incident-sev1-triage"'
+          - 'body.dispatches[0].decider_kind == "rule"'
+          - 'body.dispatches[0].status == "action_no_extension"'
+
+  - name: "Local mode create_worker trigger starts a local harness session using configured preferred_harness"
+    kind: http_scenario
+    steps:
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-cfg.toml"
+          BIOME_LOCAL_SPAWN_CMD: 'printf "%s|%s|%s" "$BIOME_SPAWN_HARNESS" "$BIOME_SPAWN_TITLE" "$BIOME_SPAWN_PROMPT" > "{{ vars.tmp_dir }}/spawned.txt"'
+          BIOME_LOCAL_WAKE_CMD: 'printf "%s|%s|%s\n" "$BIOME_WAKE_HARNESS" "$BIOME_WAKE_SESSION_KEY" "$BIOME_WAKE_PROMPT" >> "{{ vars.tmp_dir }}/woken.txt"'
+        args:
+          - "setup"
+          - "--local"
+          - "--local-port"
+          - "17431"
+          - "--local-data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/local-cfg.toml"
+          - "--dev-email"
+          - "local-trigger@acme.dev"
+          - "--plugin"
+          - "none"
+          - "--no-github-provider"
+          - "--non-interactive"
+        save:
+          local_team_id: "body.team.id"
+        assert:
+          - "body.local_mode == true"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-cfg.toml"
+        args:
+          - "config"
+          - "set"
+          - "--preferred-harness"
+          - "claude-code"
+          - "--worker-model"
+          - "claude-sonnet-4-6"
+        assert:
+          - 'body.preferred_harness == "claude-code"'
+          - 'body.worker_model == "claude-sonnet-4-6"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-cfg.toml"
+        temp_files:
+          inc_provider:
+            filename: "incident-io.yaml"
+            content: |
+              apiVersion: biomes.dev/v1
+              kind: Provider
+              metadata:
+                slug: incident-io
+                name: incident.io
+              spec:
+                source:
+                  type: webhook
+                rules:
+                  - name: incident_created
+                    when: 'payload.event_type == "public_incident.incident_created_v2"'
+                    extract:
+                      eventType: '"incident.created"'
+                      externalId: 'payload.incident.id'
+                      actor: 'payload.incident.creator'
+                      title: 'payload.incident.name'
+                      summary: 'payload.incident.summary'
+                      tags: '["incident", payload.incident.severity]'
+                      metadata:
+                        severity: 'payload.incident.severity'
+        args:
+          - "provider"
+          - "apply"
+          - "--file"
+          - "{{ vars.file_inc_provider }}"
+        assert:
+          - 'body.slug == "incident-io"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-cfg.toml"
+        args:
+          - "auth"
+          - "create-token"
+          - "--name"
+          - "local-spec"
+        save:
+          local_token: "body.token"
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17431/api/v1/teams/{{ vars.local_team_id }}/coordinator/rules"
+        headers:
+          Authorization: "Bearer {{ vars.local_token }}"
+        body:
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: CoordinatorRule
+            metadata:
+              slug: local-sev1-create-worker
+              name: Local SEV1 Spawn
+            spec:
+              on: ["provider"]
+              when: 'event.provider_slug == "incident-io" && event.metadata.severity == "SEV-1"'
+              stopAfterMatch: true
+              actions:
+                - type: create_worker
+                  approvalRequired: false
+                  title: "SEV-1 Triage: {{ event.title }}"
+                  prompt: "Investigate {{ event.title }}: {{ event.summary }}"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17431/api/v1/teams/{{ vars.local_team_id }}/coordinator/rules"
+        headers:
+          Authorization: "Bearer {{ vars.local_token }}"
+        body:
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: CoordinatorRule
+            metadata:
+              slug: local-worker-outcome-notify
+              name: Notify on worker completion or failure
+            spec:
+              on: ["coordinator"]
+              when: 'event.event_type in ["coordinator.session.completed", "coordinator.session.failed"]'
+              stopAfterMatch: true
+              actions:
+                - type: notify
+                  title: "Alert: {{ event.title }}"
+                  body: "{{ event.summary }}"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17431/api/v1/ingest/webhook/{{ vars.local_team_id }}/incident-io"
+        body:
+          event_type: "public_incident.incident_created_v2"
+          incident:
+            id: "inc-local-1"
+            creator: "pager"
+            name: "Checkout 500s"
+            summary: "Spike on /v1/charge"
+            severity: "SEV-1"
+        expect_status: 201
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-cfg.toml"
+        args:
+          - "stream"
+          - "--once"
+          - "--json"
+        assert:
+          - 'stdout contains "SEV-1 Triage: Checkout 500s"'
+          - 'stdout contains "Started local claude-code session"'
+          - 'stdout contains "model claude-sonnet-4-6"'
+          - 'stdout contains "Worker completed: SEV-1 Triage: Checkout 500s"'
+          - 'stdout contains "Alert: Worker completed: SEV-1 Triage: Checkout 500s"'
+
+      - step: http
+        method: GET
+        path: "http://127.0.0.1:17431/api/v1/teams/{{ vars.local_team_id }}/coordinator/dispatches"
+        headers:
+          Authorization: "Bearer {{ vars.local_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.dispatches) >= 2"
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17431/api/v1/teams/{{ vars.local_team_id }}/sessions"
+        headers:
+          Authorization: "Bearer {{ vars.local_token }}"
+        body:
+          session_key: "idle-auth-session"
+          harness: "antigravity"
+          agent_name: "auth-agent"
+          metadata:
+            cwd: "{{ vars.tmp_dir }}"
+        expect_status: 201
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-cfg.toml"
+        args:
+          - "message"
+          - "send"
+          - "--to"
+          - "idle-auth-session"
+          - "--title"
+          - "Wake auth check"
+          - "--message"
+          - "Please verify token expiry on refresh."
+          - "--wake"
+        assert:
+          - "body.woken == true"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-cfg.toml"
+        args:
+          - "stream"
+          - "--once"
+          - "--json"
+        assert:
+          - 'stdout contains "Woke antigravity session `idle-auth-session`"'
+          - 'stdout contains "Session completed: Wake auth check"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-cfg.toml"
+        args:
+          - "server"
+          - "stop"
+          - "--port"
+          - "17431"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+        assert:
+          - "body.stopped == true"

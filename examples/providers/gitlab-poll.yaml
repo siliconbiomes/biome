@@ -1,0 +1,124 @@
+apiVersion: biomes.dev/v1
+kind: Provider
+metadata:
+  slug: gitlab-poll
+  name: GitLab (Local Poll)
+  description: Polls GitLab project events and CI pipelines locally using GITLAB_TOKEN — no public webhook URL required
+spec:
+  source:
+    type: poll
+    poll:
+      url: 'https://gitlab.com/api/v4/projects/{{ params.project }}/events?per_page=20'
+      intervalSeconds: 60
+      headers:
+        PRIVATE-TOKEN: '{{ secrets.GITLAB_TOKEN }}'
+      endpoints:
+        - url: 'https://gitlab.com/api/v4/projects/{{ params.project }}/pipelines?per_page=10'
+          sourceHeader: pipelines
+  connect:
+    params:
+      project:
+        required: true
+        description: "Numeric GitLab project ID (e.g. 123456)"
+    token:
+      secretRef: GITLAB_TOKEN
+      envVar: GITLAB_TOKEN
+    manualInstructions: |
+      Local GitLab polling is active for project {{ params.project }}.
+      - Polls /events and /pipelines every 60s (MRs, pushes, and CI pipelines)
+      - Trigger an immediate poll anytime with: bio provider poll gitlab-poll
+  events:
+    gitlab.mr.open:
+      description: A GitLab merge request was opened
+      fields:
+        project:
+          type: string
+          required: false
+    gitlab.mr.merge:
+      description: A GitLab merge request was merged
+      fields:
+        project:
+          type: string
+          required: false
+    gitlab.push:
+      description: Commits were pushed to a GitLab branch
+      fields:
+        ref:
+          type: string
+          required: false
+    gitlab.pipeline.failed:
+      description: A GitLab CI pipeline failed
+      fields:
+        ref:
+          type: string
+          required: true
+        url:
+          type: string
+          required: false
+    gitlab.pipeline.passed:
+      description: A GitLab CI pipeline succeeded
+      fields:
+        ref:
+          type: string
+          required: true
+        url:
+          type: string
+          required: false
+  rules:
+    - name: gitlab-poll-mr-open
+      when: 'payload.target_type == "MergeRequest" && payload.action_name == "opened"'
+      extract:
+        eventType: '"gitlab.mr.open"'
+        externalId: 'str(payload.id)'
+        actor: 'payload.author_username ?? "gitlab"'
+        title: '`MR !{{ payload.target_iid }}: {{ payload.target_title ?? "Merge request" }}`'
+        summary: 'payload.target_title ?? ""'
+        tags: '["gitlab", "mr", "opened"]'
+        metadata:
+          project: 'str(payload.project_id ?? "")'
+    - name: gitlab-poll-mr-merge
+      when: 'payload.target_type == "MergeRequest" && payload.action_name == "accepted"'
+      extract:
+        eventType: '"gitlab.mr.merge"'
+        externalId: 'str(payload.id)'
+        actor: 'payload.author_username ?? "gitlab"'
+        title: '`Merged MR !{{ payload.target_iid }}: {{ payload.target_title ?? "Merge request" }}`'
+        summary: 'payload.target_title ?? ""'
+        tags: '["gitlab", "mr", "merged"]'
+        metadata:
+          project: 'str(payload.project_id ?? "")'
+    - name: gitlab-poll-push
+      when: 'payload.action_name in ["pushed to", "pushed new"]'
+      extract:
+        eventType: '"gitlab.push"'
+        externalId: 'str(payload.id)'
+        actor: 'payload.author_username ?? "gitlab"'
+        title: '`Push to {{ payload.push_data.ref ?? "branch" }} ({{ payload.push_data.commit_count ?? 0 }} commits)`'
+        summary: 'payload.push_data.commit_title ?? ""'
+        tags: '["gitlab", "push"]'
+        metadata:
+          ref: 'payload.push_data.ref ?? ""'
+    - name: gitlab-poll-pipeline-failed
+      when: 'headers["x-biome-poll-endpoint"] == "pipelines" && payload.status == "failed"'
+      extract:
+        eventType: '"gitlab.pipeline.failed"'
+        externalId: 'str(payload.id) + ":failed"'
+        actor: '"gitlab-ci"'
+        title: '`Pipeline #{{ payload.id }} FAILED on {{ payload.ref ?? "unknown" }}`'
+        summary: '`GitLab CI pipeline {{ payload.status }} ({{ payload.source ?? "ci" }})`'
+        tags: '["gitlab", "ci", "failed"]'
+        metadata:
+          ref: 'payload.ref ?? ""'
+          url: 'payload.web_url ?? ""'
+    - name: gitlab-poll-pipeline-passed
+      when: 'headers["x-biome-poll-endpoint"] == "pipelines" && payload.status == "success"'
+      extract:
+        eventType: '"gitlab.pipeline.passed"'
+        externalId: 'str(payload.id) + ":success"'
+        actor: '"gitlab-ci"'
+        title: '`Pipeline #{{ payload.id }} passed on {{ payload.ref ?? "unknown" }}`'
+        summary: '`GitLab CI pipeline {{ payload.status }} ({{ payload.source ?? "ci" }})`'
+        tags: '["gitlab", "ci", "passed"]'
+        metadata:
+          ref: 'payload.ref ?? ""'
+          url: 'payload.web_url ?? ""'

@@ -1,0 +1,236 @@
+name: "Embeddings Biome Search, Provider Filtering, and Searchable Notes"
+description: "Verifies semantic embedding search across notes & events, provider-scoped search, searchable notes + attachment content, and team isolation."
+cases:
+  - name: "Semantic search finds notes & events, filters by provider, searches notes directly, and isolates teams"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "searcher@acme.io"
+          display_name: "Searcher"
+        expect_status: 200
+        save:
+          token_a: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "other-team@acme.io"
+          display_name: "Other Team"
+        expect_status: 200
+        save:
+          token_b: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        body:
+          slug: "search-alpha"
+          name: "Search Alpha"
+        expect_status: 201
+        save:
+          team_a: "body.id"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token_b }}"
+        body:
+          slug: "search-beta"
+          name: "Search Beta"
+        expect_status: 201
+        save:
+          team_b: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/providers"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        body:
+          enabled: true
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Provider
+            metadata:
+              slug: github-search
+              name: GitHub Search Stream
+            spec:
+              source:
+                type: webhook
+              rules:
+                - name: pr
+                  when: 'payload.kind == "pr"'
+                  extract:
+                    eventType: '"github.pr.opened"'
+                    actor: 'payload.author'
+                    title: 'payload.title'
+                    summary: 'payload.summary'
+                    tags: '["github", "pr"]'
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/providers"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        body:
+          enabled: true
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Provider
+            metadata:
+              slug: gitlab-search
+              name: GitLab Search Stream
+            spec:
+              source:
+                type: webhook
+              rules:
+                - name: mr
+                  when: 'payload.kind == "mr"'
+                  extract:
+                    eventType: '"gitlab.mr.open"'
+                    actor: 'payload.author'
+                    title: 'payload.title'
+                    summary: 'payload.summary'
+                    tags: '["gitlab", "mr"]'
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_a }}/github-search"
+        body:
+          kind: "pr"
+          author: "alice"
+          title: "Optimize Kubernetes pod autoscaler memory limits"
+          summary: "Tunes HPA memory thresholds for cluster stability"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_a }}/gitlab-search"
+        body:
+          kind: "mr"
+          author: "bob"
+          title: "Refactor Stripe billing invoice webhooks"
+          summary: "Handles idempotent payment invoice retries"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/notes"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        body:
+          title: "PostgreSQL Cloud SQL Sharding Runbook"
+          summary: "Partitioning strategy for metadata tables"
+          content: "Use hash partitioning on team_id and keep large note blobs in Google Cloud Storage buckets."
+          tags: ["database", "runbook"]
+        expect_status: 201
+        save:
+          pg_note_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/notes"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        body:
+          title: "Frontend Design Tokens Guide"
+          summary: "Typography and spacing scales"
+          content: "Use 4px grid spacing and high contrast dark theme palettes."
+          tags: ["design"]
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/notes/{{ vars.pg_note_id }}/attachments"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        multipart_file:
+          filename: "wal-tuning-checklist.txt"
+          content_type: "text/plain"
+          content: "checkpoint_completion_target=0.9 wal_compression=lz4 pgbouncer_pool=transaction"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/search"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        body:
+          query: "Cloud SQL PostgreSQL sharding and partitioning"
+          limit: 5
+        expect_status: 200
+        assert:
+          - "len(body.hits) >= 1"
+          - 'body.hits[0].item_kind == "note"'
+          - 'body.hits[0].title == "PostgreSQL Cloud SQL Sharding Runbook"'
+          - "body.hits[0].score > 0"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/search?q=kubernetes+autoscaler&provider=github-search"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        expect_status: 200
+        assert:
+          - "len(body.hits) == 1"
+          - 'body.hits[0].provider_slug == "github-search"'
+          - 'body.hits[0].title contains "Kubernetes"'
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/search?q=billing+invoice&provider=gitlab-search"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        expect_status: 200
+        assert:
+          - "len(body.hits) == 1"
+          - 'body.hits[0].provider_slug == "gitlab-search"'
+          - 'body.hits[0].title contains "Stripe"'
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/notes?q=wal_compression+pgbouncer"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        expect_status: 200
+        assert:
+          - "len(body.notes) >= 1"
+          - 'body.notes[0].id == vars.pg_note_id'
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_b }}/search"
+        headers:
+          Authorization: "Bearer {{ vars.token_b }}"
+        body:
+          query: "PostgreSQL Cloud SQL Sharding"
+          limit: 10
+        expect_status: 200
+        assert:
+          - "len(body.hits) == 0"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/search"
+        headers:
+          Authorization: "Bearer {{ vars.token_b }}"
+        body:
+          query: "PostgreSQL Cloud SQL Sharding"
+          limit: 10
+        expect_status: 403
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/notes?q=sharding"
+        headers:
+          Authorization: "Bearer {{ vars.token_b }}"
+        expect_status: 403

@@ -1,0 +1,34 @@
+apiVersion: biomes.dev/v1
+kind: Harness
+metadata:
+  slug: pi
+  name: Pi Coding Agent
+  description: Auto-detects Pi coding agent sessions and syncs completed turns from ~/.pi/agent/sessions transcripts
+spec:
+  detect:
+    processes: ["pi"]
+    paths: ["~/.pi/agent/sessions"]
+  transcripts:
+    format: jsonl
+    glob: "~/.pi/agent/sessions/*/*.jsonl"
+    sessionKey: 'entry.id ?? file.stem'
+    cwd: 'entry.cwd'
+    model: 'entry.message.model ?? entry.modelId ?? "pi"'
+  turns:
+    userWhen: 'entry.type == "message" && entry.message.role == "user"'
+    userPrompt: 'entry.message.content'
+    assistantWhen: 'entry.type == "message" && entry.message.role == "assistant"'
+    assistantResponse: 'entry.message.content'
+    turnNumber: 'turn_index'
+  spawn:
+    command: pi
+    args: ["-p", "--", "{{ prompt }}"]
+  resume:
+    command: pi
+    args: ["--session", "{{ session_key }}", "-p", "--", "{{ prompt }}"]
+  complete:
+    command: pi
+    args: ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-context-files", "--system-prompt", "{{ system_prompt }}"]
+    modelArgs: ["--model", "{{ model_base }}"]
+    effortArgs: ["--thinking", "{{ effort }}"]
+    tailArgs: ["--", "{{ user_prompt }}"]

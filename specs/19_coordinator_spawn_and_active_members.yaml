@@ -1,0 +1,136 @@
+name: "Active Team Members & Harness Presence Specs"
+description: "Verifies auto-detected preferred_harness during setup, harness presence heartbeats, and bio team active listing online/offline team members and active sessions."
+cases:
+  - name: "Setup auto-detects preferred harness and bio team active lists online and offline members with sessions"
+    kind: http_scenario
+    steps:
+      - step: cli
+        env:
+          PATH: "/usr/bin:/bin"
+        temp_files:
+          pi_marker:
+            filename: "alice-home/.pi/agent/placeholder"
+            content: "ok"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "setup"
+          - "--non-interactive"
+          - "--dev-email"
+          - "alice-owner@acme.io"
+          - "--team-slug"
+          - "active-ops"
+          - "--team-name"
+          - "Active Ops"
+          - "--plugin"
+          - "none"
+          - "--home-dir"
+          - "{{ vars.tmp_dir }}/alice-home"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/alice-config.toml"
+        save:
+          team_id: "body.team.id"
+        assert:
+          - 'body.preferred_harness == "pi"'
+          - "body.team_created == true"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "alice-owner@acme.io"
+          display_name: "Alice Owner"
+        expect_status: 200
+        save:
+          alice_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "bob-member@acme.io"
+          display_name: "Bob Member"
+        expect_status: 200
+        save:
+          bob_token: "body.token"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/members"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          email: "bob-member@acme.io"
+          role: "member"
+        expect_status: 201
+
+      - step: cli
+        temp_files:
+          custom_harness_yaml:
+            filename: "harnesses/custom-harness.yaml"
+            content: |
+              apiVersion: biomes.dev/v1
+              kind: Harness
+              metadata:
+                slug: custom-harness
+                name: Custom Harness
+              spec:
+                detect:
+                  paths: ["~/.custom-harness"]
+                transcripts:
+                  format: jsonl
+                  glob: "~/.custom-harness/*.jsonl"
+                  sessionKey: 'file.stem'
+                turns:
+                  assistantWhen: 'entry.role == "assistant"'
+                  assistantResponse: 'entry.text'
+          custom_marker:
+            filename: "alice-home/.custom-harness/seed.txt"
+            content: "ready"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "harness"
+          - "heartbeat"
+          - "--dir"
+          - "{{ vars.tmp_dir }}/harnesses"
+          - "--no-builtins"
+          - "--preferred"
+          - "custom-harness"
+          - "--home-dir"
+          - "{{ vars.tmp_dir }}/alice-home"
+        assert:
+          - 'body.preferred_harness == "custom-harness"'
+          - "body.last_online_at != null"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/sessions"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          session_key: "alice-active-sess-1"
+          agent_name: "Alice Agent"
+          harness: "custom-harness"
+        expect_status: 201
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "team"
+          - "active"
+          - "--team"
+          - "{{ vars.team_id }}"
+        assert:
+          - "body.online_count == 1"
+          - "len(body.active_members) == 1"
+          - 'body.active_members[0].email == "alice-owner@acme.io"'
+          - 'body.active_members[0].preferred_harness == "custom-harness"'
+          - "body.active_members[0].active_session_count == 1"
+          - "len(body.offline_members) == 1"
+          - 'body.offline_members[0].email == "bob-member@acme.io"'

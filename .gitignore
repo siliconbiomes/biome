@@ -1,0 +1,7 @@
+/target
+/_site/
+**/*.rs.bk
+.env
+*.pid
+*.sock
+crates/storage/assets/

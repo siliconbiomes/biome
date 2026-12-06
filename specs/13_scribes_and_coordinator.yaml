@@ -1,0 +1,570 @@
+name: "Server-Side Scribes & Coordinator Event Routing Specs"
+description: "Verifies real-time Scribe session summarization, agent analysis, auto-notes, searchable live summaries, and Coordinator 1-to-1 / 1-to-many event routing to agent sessions."
+cases:
+  - name: "Scribes summarize & analyze agent sessions in real time with searchable summaries and auto-notes; Coordinator routes events to one or many team agent sessions"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "lead@acme.io"
+          display_name: "Team Lead"
+        expect_status: 200
+        save:
+          lead_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "teammate@acme.io"
+          display_name: "Teammate"
+        expect_status: 200
+        save:
+          mate_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "other@other.io"
+          display_name: "Other Team"
+        expect_status: 200
+        save:
+          other_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          slug: "scribe-coord-team"
+          name: "Scribe & Coordinator Team"
+        expect_status: 201
+        save:
+          team_a: "body.id"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.other_token }}"
+        body:
+          slug: "isolated-team"
+          name: "Isolated Team"
+        expect_status: 201
+        save:
+          team_b: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/members"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          email: "teammate@acme.io"
+          role: "member"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          team_ids: ["{{ vars.team_a }}"]
+          session_key: "agy-infra-1"
+          agent_name: "Antigravity Infra Agent"
+          harness: "antigravity"
+          turn:
+            prompt: "Tune Cloud SQL connection pooling and checkpoint settings"
+            response: "Updated Cloud SQL max_connections and pgbouncer transaction pooling."
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          team_ids: ["{{ vars.team_a }}"]
+          session_key: "agy-infra-1"
+          agent_name: "Antigravity Infra Agent"
+          harness: "antigravity"
+          turn:
+            prompt: "Run migration dry-run"
+            response: "Blocked: timeout error connecting to staging replica during lock migration."
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.mate_token }}"
+        body:
+          team_ids: ["{{ vars.team_a }}"]
+          session_key: "cc-backend-2"
+          agent_name: "Claude Code Backend Agent"
+          harness: "claude-code"
+          turn:
+            prompt: "Add retry logic for webhook delivery"
+            response: "Implemented exponential backoff for server-side webhook hooks."
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.other_token }}"
+        body:
+          team_ids: ["{{ vars.team_b }}"]
+          session_key: "other-team-agent"
+          agent_name: "Other Team Agent"
+          harness: "claude-code"
+        expect_status: 201
+
+      - step: drain_pubsub
+        expect_processed: 3
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/sessions/agy-infra-1/summary"
+        headers:
+          Authorization: "Bearer {{ vars.mate_token }}"
+        expect_status: 200
+        save:
+          scribe_blob_uri: "body.summary_blob_uri"
+          scribe_note_id: "body.last_note_id"
+        assert:
+          - "body.last_turn_number == 2"
+          - 'body.analysis.health_status == "needs_attention"'
+          - "body.analysis.turn_count == 2"
+          - "len(body.analysis.blockers) >= 1"
+          - 'body.summary_blob_uri starts_with ("gs://biome-spec-bucket/teams/" + vars.team_a + "/sessions/")'
+
+      - step: assert_blobs
+        uri_template: "{{ vars.scribe_blob_uri }}"
+        expect_contains: "Detected Risks & Blockers"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/notes?tag=scribe"
+        headers:
+          Authorization: "Bearer {{ vars.mate_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.notes) >= 1"
+          - 'body.notes[0].author_kind == "scribe"'
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/search"
+        headers:
+          Authorization: "Bearer {{ vars.mate_token }}"
+        body:
+          query: "Cloud SQL connection pooling staging replica timeout"
+          provider: "scribe"
+          kind: "session_summary"
+        expect_status: 200
+        assert:
+          - "len(body.hits) >= 1"
+          - 'body.hits[0].item_kind == "session_summary"'
+          - 'body.hits[0].provider_slug == "scribe"'
+          - 'body.hits[0].title contains "Antigravity Infra Agent"'
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/scribe/summaries"
+        headers:
+          Authorization: "Bearer {{ vars.other_token }}"
+        expect_status: 403
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/providers"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          enabled: true
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Provider
+            metadata:
+              slug: ci-stream
+              name: CI Stream
+            spec:
+              source:
+                type: webhook
+              rules:
+                - name: pr-opened
+                  when: 'payload.kind == "pr"'
+                  extract:
+                    eventType: '"github.pr.opened"'
+                    actor: 'payload.actor'
+                    title: 'payload.title'
+                    summary: 'payload.summary'
+                    tags: '["github", "pr"]'
+                - name: ci-failed
+                  when: 'payload.kind == "ci_failed"'
+                  extract:
+                    eventType: '"gitlab.pipeline.failed"'
+                    actor: 'payload.actor'
+                    title: 'payload.title'
+                    summary: 'payload.summary'
+                    tags: '["gitlab", "ci", "failed"]'
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/coordinator/rules"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          enabled: true
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: CoordinatorRule
+            metadata:
+              slug: pr-to-one-backend
+              name: Route PRs to One Claude Code Session
+            spec:
+              on: ["provider"]
+              when: 'event.event_type == "github.pr.opened"'
+              targets:
+                mode: one
+                sessionWhere: 'session.harness == "claude-code"'
+              message:
+                title: "PR Review Needed: {{ event.title }}"
+                body: "Coordinator assigned {{ event.title }} to {{ session.agent_name }}."
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/coordinator/rules"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          enabled: true
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: CoordinatorRule
+            metadata:
+              slug: ci-failure-fanout
+              name: Fan Out CI Failures to All Active Sessions
+            spec:
+              on: ["provider"]
+              when: 'event.event_type == "gitlab.pipeline.failed"'
+              targets:
+                mode: all
+                sessionWhere: 'session.status == "active"'
+              message:
+                title: "CI Failure: {{ event.title }}"
+                body: "All hands ({{ session.session_key }}): {{ event.title }} - {{ event.summary }}"
+                newThread: true
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_a }}/ci-stream"
+        body:
+          kind: "pr"
+          actor: "octocat"
+          title: "PR #501: Upgrade sqlx driver"
+          summary: "Bumps sqlx to latest patch"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_a }}/ci-stream"
+        body:
+          kind: "ci_failed"
+          actor: "gitlab-ci"
+          title: "Pipeline #88 FAILED on main"
+          summary: "Integration spec timed out on staging"
+        expect_status: 201
+
+      - step: drain_pubsub
+        expect_processed: 2
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/coordinator/dispatches"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.dispatches) == 2"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/sessions/cc-backend-2/inbox"
+        headers:
+          Authorization: "Bearer {{ vars.mate_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.threads) == 2"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/sessions/agy-infra-1/inbox"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.threads) == 1"
+          - 'body.threads[0].messages[0].content contains "Pipeline #88 FAILED"'
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_b }}/sessions/other-team-agent/inbox"
+        headers:
+          Authorization: "Bearer {{ vars.other_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.threads) == 0"
+
+  - name: "Model-agnostic CoordinatorDecider routes events intelligently using Scribe summaries with zero rules (1-to-1, 1-to-many broadcast, and ignore)"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "coord-lead@acme.io"
+          display_name: "Coord Lead"
+        expect_status: 200
+        save:
+          lead_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          slug: "decider-team"
+          name: "Decider Team"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        expect_status: 200
+        assert:
+          - 'body.backend == "local_semantic"'
+          - 'body.config.llm_mode == "fallback"'
+          - "body.config.enabled == true"
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          system_prompt: "Route database alerts to infra agents and UI issues to frontend agents."
+          min_confidence: 0.25
+        expect_status: 200
+        assert:
+          - 'body.config.system_prompt contains "database alerts"'
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          team_ids: ["{{ vars.team_id }}"]
+          session_key: "agy-db-agent"
+          agent_name: "Database Infra Agent"
+          harness: "antigravity"
+          turn:
+            prompt: "Optimize PostgreSQL Cloud SQL connection pooling and lock timeout migrations"
+            response: "Tuned pgbouncer pool size and audited PostgreSQL migration locks."
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          team_ids: ["{{ vars.team_id }}"]
+          session_key: "cc-ui-agent"
+          agent_name: "Frontend Checkout Agent"
+          harness: "claude-code"
+          turn:
+            prompt: "Polish React checkout modal animations and Stripe billing button styling"
+            response: "Updated React checkout modal CSS layout and Stripe payment button states."
+        expect_status: 201
+
+      - step: drain_pubsub
+        expect_processed: 2
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/decide"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          event_type: "db.migration.lock_timeout"
+          title: "PostgreSQL migration lock timeout on Cloud SQL"
+          summary: "pgbouncer pool saturated during schema migration"
+          tags: ["postgres", "migration"]
+        expect_status: 200
+        assert:
+          - 'body.backend == "local_semantic"'
+          - 'body.decision == "route"'
+          - "len(body.routes) == 1"
+          - 'body.routes[0].session_key == "agy-db-agent"'
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/events"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        body:
+          events:
+            - event_type: "db.migration.lock_timeout"
+              title: "PostgreSQL migration lock timeout on Cloud SQL"
+              summary: "pgbouncer pool saturated during schema migration"
+              tags: ["postgres", "migration"]
+            - event_type: "office.lunch.poll"
+              title: "Friday taco truck vote"
+              summary: "Pick between carnitas or al pastor"
+              tags: ["social"]
+            - event_type: "pagerduty.incident.triggered"
+              title: "SEV1 critical outage in us-central1"
+              summary: "Production down across API tier"
+              tags: ["incident", "sev1"]
+        expect_status: 201
+
+      - step: drain_pubsub
+        expect_processed: 3
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/sessions/agy-db-agent/inbox"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.threads) == 2"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/sessions/cc-ui-agent/inbox"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.threads) == 1"
+          - 'body.threads[0].messages[0].content contains "SEV1 critical outage"'
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/dispatches"
+        headers:
+          Authorization: "Bearer {{ vars.lead_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.dispatches) == 3"
+
+  - name: "Pluggable ExternalDeciderHttpClient backend routes via local HTTP Strands-style decider service"
+    kind: http_scenario
+    server_config:
+      coordinator_provider: "decider_http"
+      mock_decider_response:
+        decision: "route"
+        reasoning: "External Strands decider selected cc-sec-agent for auth alert."
+        routes:
+          - session_key: "cc-sec-agent"
+            confidence: 0.94
+            title: "Security Alert from Strands Decider"
+            message: "Please inspect suspicious OAuth callback spike immediately."
+            new_thread: true
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "sec-lead@acme.io"
+          display_name: "Sec Lead"
+        expect_status: 200
+        save:
+          token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          slug: "strands-team"
+          name: "Strands Team"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        assert:
+          - 'body.backend == "decider_http"'
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          team_ids: ["{{ vars.team_id }}"]
+          session_key: "cc-sec-agent"
+          agent_name: "Security Agent"
+          harness: "claude-code"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/events"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          events:
+            - event_type: "security.oauth.anomaly"
+              title: "OAuth callback spike"
+              summary: "Elevated 401 rate on /auth/google/callback"
+        expect_status: 201
+
+      - step: drain_pubsub
+        expect_processed: 1
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/sessions/cc-sec-agent/inbox"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        assert:
+          - "len(body.threads) == 1"
+          - 'body.threads[0].title == "Security Alert from Strands Decider"'
+          - 'body.threads[0].messages[0].content contains "suspicious OAuth callback spike"'
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/dispatches"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        assert:
+          - "len(body.dispatches) == 1"
+          - 'body.dispatches[0].decider_kind == "llm_decider:decider_http"'
+          - 'body.dispatches[0].reasoning contains "External Strands decider"'

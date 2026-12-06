@@ -1,0 +1,20 @@
+apiVersion: biomes.dev/v1
+kind: CoordinatorRule
+metadata:
+  slug: ci-failure-router
+  name: Route CI Failures to Active Team Agent Sessions
+  description: Fans out failed CI pipeline events to all active Antigravity and Claude Code sessions on the team
+spec:
+  on: ["provider"]
+  when: 'event.event_type == "gitlab.pipeline.failed" || "failed" in event.tags'
+  targets:
+    mode: all
+    sessionWhere: 'session.status == "active" && (session.harness == "antigravity" || session.harness == "claude-code")'
+  message:
+    title: "CI Failure Alert: {{ event.title }}"
+    body: |
+      Coordinator routed a CI failure to {{ session.agent_name }}:
+      - Event: {{ event.event_type }}
+      - Title: {{ event.title }}
+      - Summary: {{ event.summary }}
+    newThread: false

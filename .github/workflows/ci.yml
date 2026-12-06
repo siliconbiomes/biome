@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-build-and-yaml-specs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build workspace and enforce build.rs policy guard
+        run: cargo build --workspace --locked
+
+      - name: Run YAML spec test suite
+        run: ./target/debug/spec-runner specs
+
+      - name: Validate example provider, hook, and harness YAML specs via CLI
+        run: |
+          for f in examples/providers/*.yaml; do
+            ./target/debug/bio provider validate "$f"
+          done
+          for f in examples/hooks/*.yaml; do
+            ./target/debug/bio hook validate "$f"
+          done
+          for f in examples/harnesses/*.yaml; do
+            ./target/debug/bio harness validate "$f"
+          done
+
+  postgres-pgvector-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: biome
+          POSTGRES_PASSWORD: biome_ci_password
+          POSTGRES_DB: biome
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build biome-server
+        run: cargo build --locked --bin biome-server
+
+      - name: Boot against pgvector Postgres 16, run migrations, and verify vector search
+        env:
+          DATABASE_URL: postgres://biome:biome_ci_password@127.0.0.1:5432/biome
+          BIND_ADDR: 127.0.0.1:18080
+          ALLOW_DEV_AUTH: "true"
+          ENABLE_PUBSUB_PULL_WORKER: "false"
+        run: |
+          ./target/debug/biome-server &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          TOKEN=$(curl -fsS -X POST http://127.0.0.1:18080/auth/dev/login \
+            -H 'Content-Type: application/json' \
+            -d '{"email":"ci@acme.io","display_name":"CI"}' | jq -r '.token')
+          TEAM_ID=$(curl -fsS -X POST http://127.0.0.1:18080/api/v1/teams \
+            -H "Authorization: Bearer $TOKEN" \
+            -H 'Content-Type: application/json' \
+            -d '{"slug":"pgvec-ci","name":"PGVec CI"}' | jq -r '.id')
+          curl -fsS -X POST "http://127.0.0.1:18080/api/v1/teams/$TEAM_ID/notes" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H 'Content-Type: application/json' \
+            -d '{"title":"pgvector HNSW rollout","content":"Migrated Biome semantic search to pgvector cosine distance in Postgres 16."}' >/dev/null
+          HITS=$(curl -fsS -X POST "http://127.0.0.1:18080/api/v1/teams/$TEAM_ID/search" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H 'Content-Type: application/json' \
+            -d '{"query":"pgvector cosine distance postgres"}' | jq '.hits | length')
+          test "$HITS" -ge 1

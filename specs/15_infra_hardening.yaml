@@ -1,0 +1,109 @@
+name: "Production Infrastructure Hardening (Pub/Sub Push Auth & Dynamic OAuth Redirect)"
+description: "Verifies Pub/Sub push secret token verification, fail-closed prod mode, and dynamic Google OAuth callback derivation from Host/X-Forwarded-Proto or PUBLIC_BASE_URL."
+cases:
+  - name: "Pub/Sub push endpoint enforces secret token via query param or X-Biome-Push-Token header"
+    kind: http_scenario
+    server_config:
+      pubsub_push_token: "super-secret-push-token-123"
+    steps:
+      - step: http
+        method: POST
+        path: /api/v1/pubsub/push
+        body:
+          message:
+            data: "not-base64"
+        expect_status: 401
+        assert:
+          - 'text contains "missing Pub/Sub push token"'
+
+      - step: http
+        method: POST
+        path: /api/v1/pubsub/push?token=wrong-token
+        body:
+          message:
+            data: "not-base64"
+        expect_status: 401
+        assert:
+          - 'text contains "invalid Pub/Sub push token"'
+
+      - step: http
+        method: POST
+        path: /api/v1/pubsub/push
+        headers:
+          X-Biome-Push-Token: "wrong-header-token"
+        body:
+          message:
+            data: "not-base64"
+        expect_status: 401
+
+      - step: http
+        method: POST
+        path: /api/v1/pubsub/push?token=super-secret-push-token-123
+        body:
+          message:
+            data: "!!!"
+        expect_status: 400
+        assert:
+          - 'text contains "invalid base64 data"'
+
+      - step: http
+        method: POST
+        path: /api/v1/pubsub/push
+        headers:
+          X-Biome-Push-Token: "super-secret-push-token-123"
+        body:
+          message:
+            data: "!!!"
+        expect_status: 400
+        assert:
+          - 'text contains "invalid base64 data"'
+
+  - name: "Pub/Sub push endpoint fails closed when ALLOW_DEV_AUTH is false and no push auth is configured"
+    kind: http_scenario
+    server_config:
+      allow_dev_auth: false
+      pubsub_push_token: ""
+    steps:
+      - step: http
+        method: POST
+        path: /api/v1/pubsub/push
+        body:
+          message:
+            data: "e30="
+        expect_status: 401
+        assert:
+          - 'text contains "Pub/Sub push authentication is not configured"'
+
+  - name: "Google OAuth login dynamically derives callback URL from Host + X-Forwarded-Proto when GOOGLE_REDIRECT_URI is blank"
+    kind: http_scenario
+    server_config:
+      google_redirect_uri: ""
+      public_base_url: ""
+    steps:
+      - step: http
+        method: GET
+        path: /auth/google/login?state=test-state
+        headers:
+          Host: "biome-prod-server-abc123-uc.a.run.app"
+          X-Forwarded-Proto: "https"
+        no_redirect: true
+        expect_status: 307
+        assert:
+          - 'headers.location contains "redirect_uri=https%3A%2F%2Fbiome-prod-server-abc123-uc.a.run.app%2Fauth%2Fgoogle%2Fcallback"'
+
+  - name: "Google OAuth login prefers PUBLIC_BASE_URL (custom domain) when GOOGLE_REDIRECT_URI is blank"
+    kind: http_scenario
+    server_config:
+      google_redirect_uri: ""
+      public_base_url: "https://biome.acme.io"
+    steps:
+      - step: http
+        method: GET
+        path: /auth/google/login?state=test-state
+        headers:
+          Host: "internal.run.app"
+          X-Forwarded-Proto: "https"
+        no_redirect: true
+        expect_status: 307
+        assert:
+          - 'headers.location contains "redirect_uri=https%3A%2F%2Fbiome.acme.io%2Fauth%2Fgoogle%2Fcallback"'

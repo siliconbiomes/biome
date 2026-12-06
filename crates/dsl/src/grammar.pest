@@ -1,0 +1,86 @@
+WHITESPACE = _{ " " | "\t" | "\r" | "\n" }
+
+expr_root     = { SOI ~ expr ~ EOI }
+template_root = ${ SOI ~ template_part* ~ EOI }
+
+template_part   = _{ template_interp | template_text }
+template_interp = !{ "{{" ~ expr ~ "}}" }
+template_text   = @{ (!"{{" ~ ANY)+ }
+
+expr          = { or_expr }
+or_expr       = { and_expr ~ (or_op ~ and_expr)* }
+or_op         = { "||" }
+
+and_expr      = { cmp_expr ~ (and_op ~ cmp_expr)* }
+and_op        = { "&&" }
+
+cmp_expr      = { coalesce_expr ~ (cmp_op ~ coalesce_expr)? }
+cmp_op        = {
+    "==" | "!=" | "=~" | "<=" | ">=" | "<" | ">"
+  | kw_starts_with | kw_ends_with | kw_contains | kw_in
+}
+
+coalesce_expr = { add_expr ~ (coalesce_op ~ add_expr)* }
+coalesce_op   = { "??" }
+
+kw_starts_with = @{ "starts_with" ~ !ident_cont }
+kw_ends_with   = @{ "ends_with" ~ !ident_cont }
+kw_contains    = @{ "contains" ~ !ident_cont }
+kw_in          = @{ "in" ~ !ident_cont }
+
+add_expr      = { mul_expr ~ (add_op ~ mul_expr)* }
+add_op        = { "+" | "-" }
+
+mul_expr      = { unary_expr ~ (mul_op ~ unary_expr)* }
+mul_op        = { "*" | "/" | "%" }
+
+unary_expr    = { unary_op* ~ primary }
+unary_op      = { "!" | "-" }
+
+primary = _{
+    "(" ~ expr ~ ")"
+  | array_lit
+  | object_lit
+  | backtick_template
+  | string_lit
+  | number_lit
+  | bool_lit
+  | null_lit
+  | func_call
+  | path_expr
+}
+
+bool_lit   = @{ ("true" | "false") ~ !ident_cont }
+null_lit   = @{ "null" ~ !ident_cont }
+number_lit = @{ "-"? ~ ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)? }
+
+string_lit        = _{ double_quoted_str | single_quoted_str }
+double_quoted_str = @{ "\"" ~ double_inner ~ "\"" }
+double_inner      = @{ ("\\" ~ ANY | !("\"" | "\\") ~ ANY)* }
+single_quoted_str = @{ "'" ~ single_inner ~ "'" }
+single_inner      = @{ ("\\" ~ ANY | !("'" | "\\") ~ ANY)* }
+
+backtick_template = ${ "`" ~ bt_part* ~ "`" }
+bt_part           = _{ bt_interp | bt_text }
+bt_interp         = !{ "{{" ~ expr ~ "}}" }
+bt_text           = @{ (!("`" | "{{") ~ ANY)+ }
+
+array_lit  = { "[" ~ (expr ~ ("," ~ expr)* ~ ","?)? ~ "]" }
+object_lit = { "{" ~ (obj_entry ~ ("," ~ obj_entry)* ~ ","?)? ~ "}" }
+obj_entry  = { (string_lit | ident) ~ ":" ~ expr }
+
+func_call = { ident ~ "(" ~ (expr ~ ("," ~ expr)* ~ ","?)? ~ ")" }
+
+path_expr = {
+    ("$" ~ path_step*)
+  | (ident ~ path_step*)
+}
+
+path_step = _{
+    "." ~ path_field
+  | "[" ~ (number_lit | string_lit) ~ "]"
+}
+
+path_field = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_" | "-")* }
+ident      = @{ (ASCII_ALPHA | "_") ~ ident_cont* }
+ident_cont = _{ ASCII_ALPHANUMERIC | "_" }

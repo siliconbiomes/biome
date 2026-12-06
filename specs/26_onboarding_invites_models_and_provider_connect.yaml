@@ -1,0 +1,548 @@
+name: "Onboarding AI Models Step, Team Invites, Domain Auto-Join & Inline Provider Connect Specs"
+description: "Verifies the Ratatui TUI AI Models & Provider Connect steps, org setup with model key + auto-join domain + Slack signing secret + 1-click Slack App Manifest URL, work-domain auto-join for teammates, rejection of personal email auto-join domains, and single-use team invite codes."
+cases:
+  - name: "Inline Connect Model Providers step renders provider list with Anthropic and Local Ollama"
+    kind: setup_tui_check
+    step: "ai_models"
+    expect_contains:
+      - "Connect Model Providers"
+      - "Anthropic"
+      - "Google Gemini"
+      - "OpenAI"
+      - "OpenRouter"
+      - "Local (Ollama)"
+    expect_not_contains:
+      - "Anthropic Claude"
+
+  - name: "Connect Model Providers requires at least one provider with no skip or local fallback"
+    kind: setup_tui_check
+    step: "ai_models_none_connected"
+    expect_contains:
+      - "Connect Model Providers"
+      - "OpenRouter"
+      - "Enter: sign in in browser"
+      - "connect at least one provider first"
+      - "Connect at least one model provider"
+    expect_not_contains:
+      - "Skip"
+      - "built-in local"
+
+  - name: "OpenRouter OAuth PKCE browser sign-in exchanges callback code for API key and unlocks models"
+    kind: setup_tui_check
+    step: "ai_models_openrouter_oauth"
+    expect_contains:
+      - "Connect Model Providers"
+      - "✓ OpenRouter"
+      - "(signed in via browser)"
+      - "Continue to Models (1 connected)"
+
+  - name: "Remote existing team hides local-only providers and allows continuing with current settings"
+    kind: setup_tui_check
+    step: "ai_models_remote_existing_team"
+    server_url: "https://biome.acme.com"
+    expect_contains:
+      - "Connect Model Providers"
+      - "AWS Bedrock"
+      - "Google Cloud Vertex AI"
+      - "Continue with team's current settings"
+    expect_not_contains:
+      - "Local (Ollama)"
+      - "LM Studio"
+
+  - name: "AWS Bedrock Converse and Google Cloud Vertex AI execute HTTP completions and qualify models"
+    kind: setup_tui_check
+    step: "ai_models_bedrock_and_vertex"
+    server_url: "https://biome.acme.com"
+    expect_contains:
+      - "✓ AWS Bedrock"
+      - "✓ Google Cloud Vertex AI"
+      - "Continue to Models (2 connected)"
+    expect_not_contains:
+      - "Local (Ollama)"
+      - "Local CLI Harness"
+
+  - name: "Local CLI harness provider uses installed subscription CLI with BIOME_INTERNAL_CALL guard"
+    kind: setup_tui_check
+    step: "ai_models_cli_harness"
+    expect_contains:
+      - "Choose Your Subscription"
+      - "Antigravity (agy)"
+      - "Pi (pi)"
+      - "Use an API key / OpenRouter / Ollama instead"
+    expect_not_contains:
+      - "built-in bge-small-en-v1.5 search included"
+
+  - name: "Pressing Enter on a provider prompts for API key inline inside Connect Model Providers"
+    kind: setup_tui_check
+    step: "ai_models_inline_key"
+    expect_contains:
+      - "Connect Model Providers"
+      - "ANTHROPIC_API_KEY:"
+      - "Type or paste API key"
+
+  - name: "Saving inline keys connects providers right in Step 1 and shows Continue to Models"
+    kind: setup_tui_check
+    step: "ai_models_connected"
+    expect_contains:
+      - "Connect Model Providers"
+      - "✓ Anthropic"
+      - "(API key set)"
+      - "✓ Local (Ollama)"
+      - "http://127.0.0.1:11434/v1"
+      - "Continue to Models (2 connected)"
+
+  - name: "Inline Models step renders per-role model selector defaulting to YAML defaults"
+    kind: setup_tui_check
+    step: "model_roles"
+    expect_contains:
+      - "Models"
+      - "Coordinator:"
+      - "Scribe:"
+      - "Worker:"
+      - "Embeddings:"
+      - "default (gemini-4-carbon-high)"
+      - "default (gemini-4-argon-high)"
+      - "default (gemini-4-neon-high)"
+      - "default (gemini-embedding-2)"
+
+  - name: "Local Models step hides Embeddings row and Notifications step offers phone, Slack, Discord, webhook, or skip"
+    kind: setup_tui_check
+    step: "model_roles_local"
+    expect_contains:
+      - "Models"
+      - "Coordinator:"
+      - "Scribe:"
+      - "Worker:"
+    expect_not_contains:
+      - "Embeddings:"
+      - "bge-small-en-v1.5"
+
+  - name: "Setup Notifications step renders phone push, Slack, Discord, custom webhook, and skip options"
+    kind: setup_tui_check
+    step: "notifications"
+    expect_contains:
+      - "Notifications"
+      - "Phone push (ntfy.sh"
+      - "Slack webhook"
+      - "Discord webhook"
+      - "Custom webhook URL"
+      - "Skip for now"
+
+  - name: "Ratatui TUI renders Provider Connect step with GitHub repo and Slack manifest/secret inputs"
+    kind: setup_tui_check
+    step: "provider_connect"
+    expect_contains:
+      - "Connect Providers"
+      - "GitHub Repo:"
+      - "1-Click Slack App Manifest"
+      - "Slack Signing Secret:"
+
+  - name: "Org setup saves AI model key + auto-join domain + Slack secret, auto-joins work-domain teammates, enforces invite limits, and generates 1-click Slack manifest URL"
+    kind: http_scenario
+    steps:
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/alice-config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "setup"
+          - "--non-interactive"
+          - "--dev-email"
+          - "alice@acme.io"
+          - "--model-provider"
+          - "gemini"
+          - "--model-api-key"
+          - "gem-onboard-key-123"
+          - "--auto-join-domain"
+          - "acme.io"
+          - "--slack-provider"
+          - "--slack-signing-secret"
+          - "slack-sign-secret-xyz"
+          - "--plugin"
+          - "none"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/alice-config.toml"
+        save:
+          acme_team_id: "body.team.id"
+        assert:
+          - "body.team_created == true"
+          - 'body.team.name == "Acme"'
+          - 'body.team.slug == "acme"'
+          - 'body.model_provider_configured == "gemini"'
+          - '"github" in body.installed_providers'
+          - '"slack" in body.installed_providers'
+          - 'body.slack_manifest_url starts_with "https://api.slack.com/apps?new_app=1&manifest_yaml="'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/alice-config.toml"
+        args:
+          - "team"
+          - "settings"
+        assert:
+          - 'body.auto_join_domain == "acme.io"'
+          - "body.models.all_keys_ready == true"
+          - 'body.models.coordinator.spec == "gemini/gemini-4-carbon-high"'
+          - 'body.models.scribe.spec == "gemini/gemini-4-argon-high"'
+          - 'body.models.embedding.spec == "gemini/gemini-embedding-2"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/alice-config.toml"
+        args:
+          - "provider"
+          - "manifest"
+          - "slack"
+        assert:
+          - 'body.provider == "slack"'
+          - 'body.manifest_url starts_with "https://api.slack.com/apps?new_app=1&manifest_yaml="'
+          - 'body.manifest_yaml contains "/api/v1/ingest/webhook/"'
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "alice@acme.io"
+        expect_status: 200
+        save:
+          alice_token: "body.token"
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.acme_team_id }}/settings"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          auto_join_domain: "gmail.com"
+        expect_status: 400
+        assert:
+          - 'body.error contains "personal email domain"'
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "bob@acme.io"
+          display_name: "Bob Acme"
+        expect_status: 200
+        save:
+          bob_token: "body.token"
+
+      - step: http
+        method: GET
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.bob_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.teams) == 1"
+          - 'body.teams[0].id == vars.acme_team_id'
+          - 'body.teams[0].role == "member"'
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "carol@gmail.com"
+          display_name: "Carol Contractor"
+        expect_status: 200
+        save:
+          carol_token: "body.token"
+
+      - step: http
+        method: GET
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.carol_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.teams) == 0"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/alice-config.toml"
+        args:
+          - "team"
+          - "invite"
+          - "--max-uses"
+          - "1"
+        save:
+          invite_code: "body.code"
+        assert:
+          - 'body.role == "member"'
+          - "body.max_uses == 1"
+          - 'body.share_command contains "--invite "'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/carol-config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "setup"
+          - "--non-interactive"
+          - "--dev-email"
+          - "carol@gmail.com"
+          - "--invite"
+          - "{{ vars.invite_code }}"
+          - "--plugin"
+          - "none"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/carol-config.toml"
+        assert:
+          - "body.team_created == false"
+          - 'body.team.id == vars.acme_team_id'
+          - 'body.team_role == "member"'
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "dave@gmail.com"
+        expect_status: 200
+        save:
+          dave_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams/join
+        headers:
+          Authorization: "Bearer {{ vars.dave_token }}"
+        body:
+          code: "{{ vars.invite_code }}"
+        expect_status: 400
+        assert:
+          - 'body.error contains "usage limit"'
+
+  - name: "Setup autodetects ANTHROPIC_API_KEY and GOOGLE_API_KEY alias from env and applies latest YAML defaults"
+    kind: http_scenario
+    steps:
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/ant-config.toml"
+          ANTHROPIC_API_KEY: "sk-ant-env-detected-789"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "setup"
+          - "--non-interactive"
+          - "--dev-email"
+          - "claire@anthropic-shop.io"
+          - "--model-provider"
+          - "anthropic"
+          - "--plugin"
+          - "none"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/ant-config.toml"
+        assert:
+          - 'body.model_provider_configured == "anthropic"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/ant-config.toml"
+        args:
+          - "team"
+          - "settings"
+        assert:
+          - 'body.models.coordinator.configured == "anthropic/default"'
+          - "body.models.coordinator.is_default == true"
+          - 'body.models.coordinator.spec == "anthropic/claude-haiku-5-5"'
+          - 'body.models.scribe.configured == "anthropic/default"'
+          - 'body.models.scribe.spec == "anthropic/claude-haiku-5-5"'
+          - 'body.models.embedding.configured == "default"'
+          - "body.models.coordinator.key_present == true"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/goog-config.toml"
+          GOOGLE_API_KEY: "goog-alias-env-detected-456"
+          GEMINI_API_KEY: ""
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "setup"
+          - "--non-interactive"
+          - "--dev-email"
+          - "sam@gem-shop.io"
+          - "--model-provider"
+          - "gemini"
+          - "--plugin"
+          - "none"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/goog-config.toml"
+        assert:
+          - 'body.model_provider_configured == "gemini"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/goog-config.toml"
+        args:
+          - "team"
+          - "settings"
+        assert:
+          - "body.models.all_keys_ready == true"
+          - 'body.models.coordinator.spec == "gemini/gemini-4-carbon-high"'
+          - 'body.models.scribe.spec == "gemini/gemini-4-argon-high"'
+          - 'body.models.embedding.spec == "gemini/gemini-embedding-2"'
+
+  - name: "Team models YAML mixes Anthropic, Gemini, OpenAI, and supports key-free local Ollama models"
+    kind: http_scenario
+    steps:
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/mix-config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "setup"
+          - "--non-interactive"
+          - "--dev-email"
+          - "maya@mix-shop.io"
+          - "--model-provider"
+          - "ollama"
+          - "--plugin"
+          - "none"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/mix-config.toml"
+        save:
+          mix_team_id: "body.team.id"
+        assert:
+          - 'body.model_provider_configured == "ollama"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/mix-config.toml"
+        args:
+          - "team"
+          - "settings"
+        assert:
+          - "body.models.all_keys_ready == true"
+          - 'body.models.coordinator.configured == "ollama/default"'
+          - 'body.models.coordinator.spec == "ollama/qwen3:8b"'
+          - 'body.models.coordinator.key_source == "local_no_key"'
+          - 'body.models.scribe.spec == "ollama/qwen3:8b"'
+          - 'body.models.embedding.spec == "ollama/qwen3-embedding:0.6b"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/mix-config.toml"
+        args:
+          - "secret"
+          - "set"
+          - "ANTHROPIC_API_KEY"
+          - "--value"
+          - "sk-ant-mix-1"
+        assert:
+          - 'body.name == "ANTHROPIC_API_KEY"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/mix-config.toml"
+        args:
+          - "secret"
+          - "set"
+          - "GEMINI_API_KEY"
+          - "--value"
+          - "gem-mix-2"
+        assert:
+          - 'body.name == "GEMINI_API_KEY"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/mix-config.toml"
+        args:
+          - "secret"
+          - "set"
+          - "OPENAI_API_KEY"
+          - "--value"
+          - "sk-oai-mix-3"
+        assert:
+          - 'body.name == "OPENAI_API_KEY"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/mix-config.toml"
+        args:
+          - "team"
+          - "settings"
+          - "set"
+          - "--coordinator"
+          - "claude-haiku-5-5"
+          - "--scribe"
+          - "gemini-3.5-flash-lite"
+          - "--embedding"
+          - "gemini-embedding-2"
+        assert:
+          - 'body.models.coordinator.spec == "anthropic/claude-haiku-5-5"'
+          - 'body.models.scribe.spec == "gemini/gemini-3.5-flash-lite"'
+          - 'body.models.embedding.spec == "gemini/gemini-embedding-2"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/mix-config.toml"
+        args:
+          - "note"
+          - "create"
+          - "--title"
+          - "Reindex verification note"
+          - "--body"
+          - "OAuth authentication flow and ERR_TLS_CERT diagnostics"
+        assert:
+          - 'body.note.title == "Reindex verification note"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/mix-config.toml"
+        args:
+          - "reindex"
+        assert:
+          - "body.notes_reindexed >= 1"
+          - "body.dimensions >= 1"
+          - 'body.embedding_backend != ""'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/mix-config.toml"
+        temp_files:
+          models_yaml:
+            filename: "team-models.yaml"
+            content: |
+              apiVersion: biomes.dev/v1
+              kind: TeamModels
+              spec:
+                coordinator: gemini-3.8-flash
+                scribe: gpt-6-luna
+                embedding: nomic-embed-text
+                providers:
+                  ollama:
+                    baseUrl: http://127.0.0.1:11434/v1
+                    api: openai-completions
+                    models:
+                      - nomic-embed-text
+        args:
+          - "team"
+          - "settings"
+          - "apply"
+          - "-f"
+          - "{{ vars.file_models_yaml }}"
+        assert:
+          - "body.models.all_keys_ready == true"
+          - 'body.models.coordinator.spec == "gemini/gemini-3.8-flash"'
+          - 'body.models.scribe.spec == "openai/gpt-6-luna"'
+          - 'body.models.embedding.spec == "ollama/nomic-embed-text"'
+          - 'body.models.embedding.key_source == "local_no_key"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/mix-config.toml"
+        args:
+          - "team"
+          - "settings"
+          - "show"
+          - "--yaml"
+        assert:
+          - 'stdout contains "kind: TeamModels"'
+          - 'stdout contains "coordinator: gemini/gemini-3.8-flash"'
+          - 'stdout contains "scribe: openai/gpt-6-luna"'
+          - 'stdout contains "embedding: ollama/nomic-embed-text"'

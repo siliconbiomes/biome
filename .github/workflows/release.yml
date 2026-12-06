@@ -1,0 +1,194 @@
+name: Release Prebuilt Binaries
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (leave empty to use Cargo.toml workspace version)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      should_release: ${{ steps.resolve.outputs.should_release }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.ref }}
+          persist-credentials: false
+
+      - name: Resolve release tag and check existing release
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            VERSION="$(awk '
+              /^\[workspace\.package\]/ { in_pkg=1; next }
+              /^\[/ { in_pkg=0 }
+              in_pkg && /^version[[:space:]]*=/ {
+                gsub(/^[^"]*"|".*$/, "", $0)
+                print $0
+                exit
+              }
+            ' Cargo.toml)"
+            if [ -z "$VERSION" ]; then
+              echo "Could not determine workspace.package.version from Cargo.toml" >&2
+              exit 1
+            fi
+            TAG="v${VERSION}"
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]] || [[ "$TAG" == *$'\n'* ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+
+          SHA="$(git rev-parse HEAD)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+          if gh release view -- "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Planning new release $TAG at $SHA"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  verify:
+    needs: plan
+    if: needs.plan.outputs.should_release == 'true' && github.event_name != 'workflow_run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build workspace and run YAML spec suite before releasing
+        run: |
+          cargo build --workspace --locked
+          ./target/debug/spec-runner specs
+          for f in examples/providers/*.yaml; do ./target/debug/bio provider validate "$f"; done
+          for f in examples/hooks/*.yaml; do ./target/debug/bio hook validate "$f"; done
+          for f in examples/harnesses/*.yaml; do ./target/debug/bio harness validate "$f"; done
+
+  build:
+    needs: [plan, verify]
+    if: always() && needs.plan.outputs.should_release == 'true' && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_suffix: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact_suffix: linux-aarch64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact_suffix: darwin-aarch64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact_suffix: darwin-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Fetch verified bge-small-en-v1.5 weights to bake into bio
+        run: sh scripts/fetch-bge-small.sh
+
+      - name: Build bio and biome-server
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: cargo build --profile dist --locked --features embedded-bge --target "$BUILD_TARGET" --bin bio --bin biome-server
+
+      - name: Stage release artifacts
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+          ARTIFACT_SUFFIX: ${{ matrix.artifact_suffix }}
+        run: |
+          mkdir -p dist
+          cp "target/${BUILD_TARGET}/dist/bio" "dist/bio-${ARTIFACT_SUFFIX}"
+          cp "target/${BUILD_TARGET}/dist/biome-server" "dist/biome-server-${ARTIFACT_SUFFIX}"
+          chmod 0755 dist/*
+          if [ "$ARTIFACT_SUFFIX" = "linux-x86_64" ] || [ "$ARTIFACT_SUFFIX" = "linux-aarch64" ] || [ "$ARTIFACT_SUFFIX" = "darwin-aarch64" ]; then
+            "dist/bio-${ARTIFACT_SUFFIX}" --version
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.artifact_suffix }}
+          path: dist/*
+
+  publish:
+    needs: [plan, build]
+    if: needs.plan.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          chmod 0755 dist/bio-* dist/biome-server-*
+          (cd dist && sha256sum bio-* biome-server-* > SHA256SUMS.txt)
+          if gh release view --repo "$REPO" -- "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; refusing to clobber existing release artifacts." >&2
+            exit 1
+          else
+            gh release create --repo "$REPO" --target "$SHA" --title "Biome $TAG" --generate-notes -- "$TAG" dist/bio-* dist/biome-server-* dist/SHA256SUMS.txt
+          fi

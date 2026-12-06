@@ -1,0 +1,106 @@
+apiVersion: biomes.dev/v1
+kind: Provider
+metadata:
+  slug: slack
+  name: Slack
+  description: Streams messages and mentions from subscribed Slack channels via Slack Events API
+spec:
+  source:
+    type: webhook
+    signature:
+      header: x-slack-signature
+      algorithm: hmac-sha256
+      timestampHeader: x-slack-request-timestamp
+      signatureVersion: "v0"
+      prefix: "v0="
+      secretRef: SLACK_SIGNING_SECRET
+    challenge:
+      when: 'payload.type == "url_verification"'
+      responseExpr: 'payload.challenge'
+      responseKey: challenge
+  auth:
+    kind: oauth2
+    authorizeUrl: https://slack.com/oauth/v2/authorize
+    tokenUrl: https://slack.com/api/oauth.v2.access
+    scopes: ["channels:read", "channels:history", "channels:join", "app_mentions:read"]
+    clientIdSecretRef: SLACK_CLIENT_ID
+    clientSecretRef: SLACK_CLIENT_SECRET
+    saveTokenAs: SLACK_BOT_TOKEN
+    tokenField: access_token
+  connect:
+    webhookSecretRef: SLACK_SIGNING_SECRET
+    params:
+      channel:
+        required: true
+        description: "Slack channel ID to subscribe the bot to (e.g. C01234567)"
+    token:
+      secretRef: SLACK_BOT_TOKEN
+      envVar: SLACK_BOT_TOKEN
+    register:
+      method: POST
+      url: 'https://slack.com/api/conversations.join'
+      headers:
+        Authorization: 'Bearer {{ auth_token }}'
+      body:
+        channel: '{{ params.channel }}'
+      remoteIdExpr: 'response.channel.id ?? params.channel'
+    manualInstructions: |
+      In your Slack App -> Event Subscriptions:
+      - Request URL: {{ webhook_url }}
+      - Signing Secret: save Slack's Signing Secret via `bio secret set SLACK_SIGNING_SECRET --value <secret>`
+      - Subscribe to bot events: message.channels, app_mention
+      - Invite your bot to each channel (or run `bio provider connect slack --param channel=<CHANNEL_ID>`)
+  pubsub:
+    topic: biome-events
+  events:
+    slack.message:
+      description: A message posted in a subscribed Slack channel
+      fields:
+        channel:
+          type: string
+          required: true
+        ts:
+          type: string
+          required: true
+        thread_ts:
+          type: string
+          required: false
+    slack.mention:
+      description: Direct mention of the Biome bot in a Slack channel
+      fields:
+        channel:
+          type: string
+          required: true
+        ts:
+          type: string
+          required: true
+        thread_ts:
+          type: string
+          required: false
+  rules:
+    - name: slack-app-mention
+      when: 'payload.type == "event_callback" && payload.event.type == "app_mention"'
+      extract:
+        eventType: '"slack.mention"'
+        externalId: 'payload.event.ts'
+        actor: 'payload.event.user ?? "slack-user"'
+        title: '`Slack mention in #{{ payload.event.channel }}`'
+        summary: 'payload.event.text ?? ""'
+        tags: '["slack", "mention", payload.event.channel]'
+        metadata:
+          channel: 'payload.event.channel'
+          ts: 'payload.event.ts'
+          thread_ts: 'payload.event.thread_ts ?? payload.event.ts'
+    - name: slack-channel-message
+      when: 'payload.type == "event_callback" && payload.event.type == "message" && payload.event.subtype == null && payload.event.bot_id == null'
+      extract:
+        eventType: '"slack.message"'
+        externalId: 'payload.event.ts'
+        actor: 'payload.event.user ?? "slack-user"'
+        title: '`Slack message in #{{ payload.event.channel }}`'
+        summary: 'payload.event.text ?? ""'
+        tags: '["slack", "channel", payload.event.channel]'
+        metadata:
+          channel: 'payload.event.channel'
+          ts: 'payload.event.ts'
+          thread_ts: 'payload.event.thread_ts ?? payload.event.ts'

@@ -1,0 +1,137 @@
+name: "YAML+Pest Provider & Hook DSL Specs"
+description: "Validates arbitrary providers (GitHub, GitLab, custom) and server-side hook specs."
+cases:
+  - name: "GitHub provider matches opened PR and normalizes canonical event"
+    kind: provider_eval
+    provider_file: "examples/providers/github.yaml"
+    headers:
+      X-GitHub-Event: "pull_request"
+    payload:
+      action: "opened"
+      number: 108
+      repository:
+        name: "biome"
+        full_name: "acme/biome"
+      pull_request:
+        id: 998877
+        title: "Add Pub/Sub hook worker"
+        body: "Streams provider events into server-side hooks."
+        html_url: "https://github.com/acme/biome/pull/108"
+        merged: false
+        user:
+          login: "octo-agent"
+        head:
+          ref: "feat/pubsub-hooks"
+        base:
+          ref: "main"
+    expect_matched: true
+    expect:
+      rule_name: "github-pull-request"
+      topic: "biome-events"
+      event_type: "github.pr.opened"
+      external_id: "998877"
+      actor: "octo-agent"
+      title: "PR #108: Add Pub/Sub hook worker"
+      tags: ["github", "pr", "biome", "main"]
+      metadata:
+        repo: "acme/biome"
+        branch: "feat/pubsub-hooks"
+
+  - name: "GitHub provider filters out unmatched event actions"
+    kind: provider_eval
+    provider_file: "examples/providers/github.yaml"
+    headers:
+      X-GitHub-Event: "pull_request"
+    payload:
+      action: "labeled"
+      number: 108
+    expect_matched: false
+
+  - name: "GitLab provider normalizes Merge Request and failed Pipeline webhooks"
+    kind: provider_eval
+    provider_file: "examples/providers/gitlab.yaml"
+    headers:
+      X-Gitlab-Event: "Merge Request Hook"
+    payload:
+      user:
+        username: "gl-bot"
+      project:
+        name: "AgentCore"
+        path_with_namespace: "org/agent-core"
+      object_attributes:
+        iid: 55
+        action: "merge"
+        title: "Wire GCS attachment streaming"
+        description: "Uploads large files directly to GCS"
+        source_branch: "feat/gcs"
+        target_branch: "main"
+        state: "merged"
+    expect_matched: true
+    expect:
+      rule_name: "gitlab-merge-request"
+      event_type: "gitlab.mr.merge"
+      external_id: "55:merge"
+      actor: "gl-bot"
+      title: "MR !55: Wire GCS attachment streaming"
+      tags: ["gitlab", "mr", "agentcore"]
+
+  - name: "GitLab provider catches failed CI pipeline"
+    kind: provider_eval
+    provider_file: "examples/providers/gitlab.yaml"
+    headers:
+      X-Gitlab-Event: "Pipeline Hook"
+    payload:
+      user:
+        username: "ci-runner"
+      project:
+        path_with_namespace: "org/agent-core"
+      object_attributes:
+        id: 7001
+        status: "failed"
+        ref: "main"
+    expect_matched: true
+    expect:
+      event_type: "gitlab.pipeline.failed"
+      title: "Pipeline #7001 FAILED on main"
+      tags: ["gitlab", "ci", "failed"]
+
+  - name: "Invalid provider YAML with bad pest expression fails validation"
+    kind: provider_eval
+    provider_yaml: |
+      apiVersion: biomes.dev/v1
+      kind: Provider
+      metadata:
+        slug: broken
+        name: Broken Provider
+      spec:
+        source:
+          type: webhook
+        rules:
+          - name: bad
+            when: "payload.x ==="
+            extract:
+              eventType: '"x"'
+              actor: '"a"'
+              title: '"t"'
+    expect_error: "parse error"
+
+  - name: "Server-side hook spec matches PR event and renders actions"
+    kind: hook_eval
+    hook_file: "examples/hooks/pr-agent-brief.yaml"
+    source_kind: "provider"
+    context:
+      event:
+        id: "evt-123"
+        team_id: "team-99"
+        provider_slug: "github"
+        event_type: "github.pr.opened"
+        actor: "octo-agent"
+        title: "PR #108: Add Pub/Sub hook worker"
+        summary: "Streams provider events"
+    expect_matched: true
+    expect_actions_len: 2
+    assert:
+      - 'actions[0].type == "create_note"'
+      - 'actions[0].title == "Review Brief: PR #108: Add Pub/Sub hook worker"'
+      - 'actions[1].type == "webhook"'
+      - 'actions[1].headers["X-Biome-Team"] == "team-99"'

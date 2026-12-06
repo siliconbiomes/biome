@@ -1,0 +1,157 @@
+name: "Note Temporal Validity & Superseding Chain Specs"
+description: "Verifies notes superseding earlier notes, default filtering of superseded notes from list & semantic search, include_superseded history view, CLI --supersedes, and cross-team rejection."
+cases:
+  - name: "Superseding a note invalidates the old note in default list & search while preserving full history"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "arch@acme.io"
+          display_name: "Architect"
+        expect_status: 200
+        save:
+          token_a: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "other@other.io"
+          display_name: "Other"
+        expect_status: 200
+        save:
+          token_b: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        body:
+          slug: "temporal-team"
+          name: "Temporal Team"
+        expect_status: 201
+        save:
+          team_a: "body.id"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token_b }}"
+        body:
+          slug: "other-temporal"
+          name: "Other Temporal"
+        expect_status: 201
+        save:
+          team_b: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/notes"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        body:
+          title: "Cache Strategy v1"
+          content: "Use standalone Redis cluster for ephemeral cache entries."
+          tags: ["architecture", "cache"]
+        expect_status: 201
+        save:
+          note_v1: "body.id"
+        assert:
+          - "body.valid_until == null"
+          - "body.supersedes_note_id == null"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_b }}/notes"
+        headers:
+          Authorization: "Bearer {{ vars.token_b }}"
+        body:
+          title: "Cross-Team Supersede Attempt"
+          content: "Should fail because note_v1 belongs to team_a."
+          supersedes_note_id: "{{ vars.note_v1 }}"
+        expect_status: 404
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token_a }}"
+          - "note"
+          - "write"
+          - "--team"
+          - "{{ vars.team_a }}"
+          - "--title"
+          - "Cache Strategy v2"
+          - "--message"
+          - "Replaced Redis with PostgreSQL unlogged tables for cache entries."
+          - "--supersedes"
+          - "{{ vars.note_v1 }}"
+          - "--tag"
+          - "architecture"
+          - "--tag"
+          - "cache"
+        save:
+          note_v2: "body.note.id"
+        assert:
+          - "body.note.supersedes_note_id == vars.note_v1"
+          - "body.note.valid_until == null"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/notes/{{ vars.note_v1 }}"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        expect_status: 200
+        assert:
+          - "body.superseded_by_note_id == vars.note_v2"
+          - "exists(body.valid_until)"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/notes?tag=cache"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        expect_status: 200
+        assert:
+          - "len(body.notes) == 1"
+          - "body.notes[0].id == vars.note_v2"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/notes?tag=cache&include_superseded=true"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        expect_status: 200
+        assert:
+          - "len(body.notes) == 2"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/search"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        body:
+          query: "Redis cache strategy"
+          kind: "note"
+        expect_status: 200
+        assert:
+          - "len(body.hits) == 1"
+          - "body.hits[0].item_id == vars.note_v2"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/search"
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        body:
+          query: "Redis cache strategy"
+          kind: "note"
+          include_superseded: true
+        expect_status: 200
+        assert:
+          - "len(body.hits) == 2"

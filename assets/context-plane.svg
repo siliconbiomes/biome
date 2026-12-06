@@ -1,0 +1,273 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 920 332" width="920" height="332" fill="none" role="img" aria-label="Biome connects your tools like GitHub, Slack, and Incidents into one live context plane for your active agents, background agents, and alerts">
+  <style>
+    @keyframes biome-live-pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+    .live-dot {
+      animation: biome-live-pulse 2.2s ease-in-out infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .live-dot,
+      .flow-pulses {
+        animation: none;
+        display: none;
+      }
+    }
+  </style>
+
+  <defs>
+    <!-- Subtle dot grid -->
+    <pattern id="bg-dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.85" fill="#1d222c" />
+    </pattern>
+
+    <!-- Soft ambient emerald glow behind the center hub -->
+    <radialGradient id="hub-ambient" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.14" />
+      <stop offset="55%" stop-color="#34d399" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Center hub surface gradient -->
+    <linearGradient id="hub-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#11181b" />
+      <stop offset="100%" stop-color="#0a0c10" />
+    </linearGradient>
+
+    <!-- Subtle glow for moving pulses -->
+    <filter id="pulse-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="3.2" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- Inbound paths (Tools -> Biome) -->
+    <path id="p-in-1" d="M 224 81 C 276 81, 276 140, 326 140" />
+    <path id="p-in-2" d="M 224 147 C 274 147, 276 168, 326 168" />
+    <path id="p-in-3" d="M 224 213 C 274 213, 276 196, 326 196" />
+    <path id="p-in-4" d="M 224 279 C 276 279, 276 224, 326 224" />
+
+    <!-- Outbound & return paths (Biome <-> Agents & You) -->
+    <path id="p-out-1" d="M 594 140 C 646 140, 646 86, 696 86" />
+    <path id="p-out-1-back" d="M 696 102 C 646 102, 646 156, 594 156" />
+    <path id="p-out-2" d="M 594 176 C 646 176, 646 176, 696 176" />
+    <path id="p-out-2-back" d="M 696 192 C 646 192, 646 192, 594 192" />
+    <path id="p-out-3" d="M 594 224 C 646 224, 646 269, 696 269" />
+  </defs>
+
+  <!-- Card frame (looks crisp in both light and dark modes) -->
+  <rect x="0.75" y="0.75" width="918.5" height="330.5" rx="10" fill="#0e1014" stroke="#1e222b" stroke-width="1.5" />
+  <rect x="1" y="1" width="918" height="330" rx="10" fill="url(#bg-dots)" opacity="0.65" />
+
+  <!-- Ambient glow behind Biome -->
+  <ellipse cx="460" cy="180" rx="220" ry="150" fill="url(#hub-ambient)" />
+
+  <!-- Column headers -->
+  <text x="28" y="34" fill="#6d7788" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif" font-size="10.5" font-weight="600" letter-spacing="1.2">YOUR TOOLS</text>
+  <text x="460" y="34" text-anchor="middle" fill="#34d399" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif" font-size="10.5" font-weight="600" letter-spacing="1.2">SHARED CONTEXT</text>
+  <text x="696" y="34" fill="#6d7788" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif" font-size="10.5" font-weight="600" letter-spacing="1.2">AGENTS &amp; ALERTS</text>
+
+  <!-- Connector lines -->
+  <g stroke="#242b38" stroke-width="1.4" fill="none">
+    <use href="#p-in-1" xlink:href="#p-in-1" />
+    <use href="#p-in-2" xlink:href="#p-in-2" />
+    <use href="#p-in-3" xlink:href="#p-in-3" />
+    <use href="#p-in-4" xlink:href="#p-in-4" stroke-dasharray="4 4" stroke="#223730" />
+    <use href="#p-out-1" xlink:href="#p-out-1" />
+    <use href="#p-out-1-back" xlink:href="#p-out-1-back" stroke="#1b2636" stroke-dasharray="3 4" />
+    <use href="#p-out-2" xlink:href="#p-out-2" />
+    <use href="#p-out-2-back" xlink:href="#p-out-2-back" stroke="#2a261c" stroke-dasharray="3 4" />
+    <use href="#p-out-3" xlink:href="#p-out-3" />
+  </g>
+
+  <!-- Animated flow pulses -->
+  <g class="flow-pulses" filter="url(#pulse-glow)">
+    <!-- GitHub -> Biome -->
+    <circle r="3.2" fill="#34d399">
+      <animateMotion dur="2.8s" begin="0s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1">
+        <mpath href="#p-in-1" xlink:href="#p-in-1" />
+      </animateMotion>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.85;1" dur="2.8s" begin="0s" repeatCount="indefinite" />
+    </circle>
+
+    <!-- Biome -> Active agents -->
+    <circle r="3.2" fill="#34d399">
+      <animateMotion dur="2.8s" begin="1.2s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1">
+        <mpath href="#p-out-1" xlink:href="#p-out-1" />
+      </animateMotion>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.85;1" dur="2.8s" begin="1.2s" repeatCount="indefinite" />
+    </circle>
+
+    <!-- Active agents -> Biome (agents sharing updates back) -->
+    <circle r="2.6" fill="#93c5fd">
+      <animateMotion dur="3.4s" begin="2.1s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1">
+        <mpath href="#p-out-1-back" xlink:href="#p-out-1-back" />
+      </animateMotion>
+      <animate attributeName="opacity" values="0;0.9;0.9;0" keyTimes="0;0.15;0.85;1" dur="3.4s" begin="2.1s" repeatCount="indefinite" />
+    </circle>
+
+    <!-- Slack -> Biome -->
+    <circle r="3" fill="#93c5fd">
+      <animateMotion dur="3.2s" begin="0.8s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1">
+        <mpath href="#p-in-2" xlink:href="#p-in-2" />
+      </animateMotion>
+      <animate attributeName="opacity" values="0;0.95;0.95;0" keyTimes="0;0.15;0.85;1" dur="3.2s" begin="0.8s" repeatCount="indefinite" />
+    </circle>
+
+    <!-- Incidents -> Biome -->
+    <circle r="3" fill="#fde68a">
+      <animateMotion dur="3.0s" begin="1.6s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1">
+        <mpath href="#p-in-3" xlink:href="#p-in-3" />
+      </animateMotion>
+      <animate attributeName="opacity" values="0;0.95;0.95;0" keyTimes="0;0.15;0.85;1" dur="3.0s" begin="1.6s" repeatCount="indefinite" />
+    </circle>
+
+    <!-- Biome -> Background agents -->
+    <circle r="3.2" fill="#34d399">
+      <animateMotion dur="3.0s" begin="2.5s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1">
+        <mpath href="#p-out-2" xlink:href="#p-out-2" />
+      </animateMotion>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.85;1" dur="3.0s" begin="2.5s" repeatCount="indefinite" />
+    </circle>
+
+    <!-- Background agents -> Biome (work finished) -->
+    <circle r="2.6" fill="#fde68a">
+      <animateMotion dur="3.6s" begin="0.4s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1">
+        <mpath href="#p-out-2-back" xlink:href="#p-out-2-back" />
+      </animateMotion>
+      <animate attributeName="opacity" values="0;0.9;0.9;0" keyTimes="0;0.15;0.85;1" dur="3.6s" begin="0.4s" repeatCount="indefinite" />
+    </circle>
+
+    <!-- Biome -> Your alerts -->
+    <circle r="3" fill="#93c5fd">
+      <animateMotion dur="3.0s" begin="1.9s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1">
+        <mpath href="#p-out-3" xlink:href="#p-out-3" />
+      </animateMotion>
+      <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.15;0.85;1" dur="3.0s" begin="1.9s" repeatCount="indefinite" />
+    </circle>
+
+    <!-- Any tool -> Biome -->
+    <circle r="2.6" fill="#34d399">
+      <animateMotion dur="3.6s" begin="2.3s" repeatCount="indefinite" keyPoints="0;1" keyTimes="0;1" calcMode="spline" keySplines="0.4 0 0.2 1">
+        <mpath href="#p-in-4" xlink:href="#p-in-4" />
+      </animateMotion>
+      <animate attributeName="opacity" values="0;0.85;0.85;0" keyTimes="0;0.15;0.85;1" dur="3.6s" begin="2.3s" repeatCount="indefinite" />
+    </circle>
+  </g>
+
+  <!-- LEFT COLUMN: Your Tools -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif">
+    <!-- GitHub -->
+    <rect x="28" y="54" width="196" height="54" rx="7" fill="#090b0f" stroke="#1e232e" stroke-width="1.2" />
+    <rect x="40" y="67" width="28" height="28" rx="6" fill="#101d19" stroke="#1d3b31" stroke-width="1" />
+    <g stroke="#34d399" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <circle cx="50" cy="76.5" r="2" />
+      <circle cx="50" cy="86" r="2" />
+      <circle cx="58.5" cy="79" r="2" />
+      <path d="M 50 78.5 L 50 84 M 58.5 81 C 58.5 84, 54 84, 52 85.2" />
+    </g>
+    <text x="78" y="78" fill="#eef1f5" font-size="13" font-weight="600">GitHub</text>
+    <text x="78" y="95" fill="#7c8698" font-size="11">PRs, reviews &amp; builds</text>
+
+    <!-- Slack -->
+    <rect x="28" y="120" width="196" height="54" rx="7" fill="#090b0f" stroke="#1e232e" stroke-width="1.2" />
+    <rect x="40" y="133" width="28" height="28" rx="6" fill="#101826" stroke="#1e304d" stroke-width="1" />
+    <path d="M 48.5 142.5 h 11 a 2 2 0 0 1 2 2 v 5.5 a 2 2 0 0 1 -2 2 h -5.5 l -3.5 2.6 v -2.6 h -2 a 2 2 0 0 1 -2 -2 v -5.5 a 2 2 0 0 1 2 -2 z" stroke="#93c5fd" stroke-width="1.45" stroke-linejoin="round" fill="none" />
+    <text x="78" y="144" fill="#eef1f5" font-size="13" font-weight="600">Slack</text>
+    <text x="78" y="161" fill="#7c8698" font-size="11">Team messages</text>
+
+    <!-- Incidents -->
+    <rect x="28" y="186" width="196" height="54" rx="7" fill="#090b0f" stroke="#1e232e" stroke-width="1.2" />
+    <rect x="40" y="199" width="28" height="28" rx="6" fill="#1d1910" stroke="#3d341b" stroke-width="1" />
+    <path d="M 55 206.5 l -5.5 7.5 h 4.2 l -1 5.5 l 5.8 -7.5 h -4.2 z" stroke="#fde68a" stroke-width="1.4" stroke-linejoin="round" fill="none" />
+    <text x="78" y="210" fill="#eef1f5" font-size="13" font-weight="600">Incidents</text>
+    <text x="78" y="227" fill="#7c8698" font-size="11">Alerts &amp; issues</text>
+
+    <!-- Any tool -->
+    <rect x="28" y="252" width="196" height="54" rx="7" fill="#090b0f" stroke="#25453b" stroke-width="1.2" stroke-dasharray="4 3" />
+    <rect x="40" y="265" width="28" height="28" rx="6" fill="#101d19" stroke="#1f4136" stroke-width="1" />
+    <path d="M 54 274 v 10 M 49 279 h 10" stroke="#34d399" stroke-width="1.6" stroke-linecap="round" />
+    <text x="78" y="276" fill="#34d399" font-size="13" font-weight="600">Any tool</text>
+    <text x="78" y="293" fill="#7c8698" font-size="11">Just ask your agent</text>
+  </g>
+
+  <!-- CENTER: Biome Hub -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif">
+    <rect x="326" y="54" width="268" height="252" rx="10" fill="url(#hub-bg)" stroke="#34d399" stroke-opacity="0.45" stroke-width="1.4" />
+
+    <!-- Sprout Logo + Wordmark -->
+    <g transform="translate(344, 70) scale(0.64)">
+      <path d="M16 30 C16 22 16 16.5 18.6 9.7" stroke="#34d399" stroke-width="2.7" stroke-linecap="round" />
+      <path d="M16.9 14.3 C16.2 6.7 21.8 2.3 28.2 3.5 C27.6 11.1 22.8 15.7 16.9 14.3 Z" fill="#34d399" />
+      <path d="M16.2 19.5 C9.6 19.1 5.6 14.9 6.2 9.7 C11.8 10.1 16.2 14.1 16.2 19.5 Z" fill="#34d399" />
+    </g>
+    <text x="371" y="88" fill="#eef1f5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5" font-weight="600">biome</text>
+
+    <!-- Live pill -->
+    <rect x="524" y="71" width="52" height="22" rx="11" fill="#0f231d" stroke="#1e4a3b" stroke-width="1" />
+    <circle class="live-dot" cx="536" cy="82" r="3.2" fill="#34d399" />
+    <text x="544" y="85.8" fill="#34d399" font-size="10.5" font-weight="600">Live</text>
+
+    <line x1="344" y1="106" x2="576" y2="106" stroke="#1c222c" stroke-width="1" />
+
+    <!-- Row 1: Live updates -->
+    <rect x="344" y="120" width="232" height="50" rx="6" fill="#0e1116" stroke="#1d232e" stroke-width="1" />
+    <rect x="354" y="131" width="28" height="28" rx="6" fill="#101d19" stroke="#1c392f" stroke-width="1" />
+    <g stroke="#34d399" stroke-width="1.45" stroke-linecap="round" fill="none">
+      <circle cx="368" cy="145" r="2" fill="#34d399" stroke="none" />
+      <path d="M 363.8 141.5 a 5.5 5.5 0 0 0 0 7 M 372.2 141.5 a 5.5 5.5 0 0 1 0 7" />
+    </g>
+    <text x="392" y="142" fill="#eef1f5" font-size="12.5" font-weight="600">Live updates</text>
+    <text x="392" y="158" fill="#7c8698" font-size="11">Keeps every agent in sync</text>
+
+    <!-- Row 2: Shared memory -->
+    <rect x="344" y="180" width="232" height="50" rx="6" fill="#0e1116" stroke="#1d232e" stroke-width="1" />
+    <rect x="354" y="191" width="28" height="28" rx="6" fill="#101826" stroke="#1d2e4a" stroke-width="1" />
+    <g stroke="#93c5fd" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M 368 199.5 l 6.5 3.2 l -6.5 3.2 l -6.5 -3.2 z" />
+      <path d="M 361.5 206.3 l 6.5 3.2 l 6.5 -3.2" />
+    </g>
+    <text x="392" y="202" fill="#eef1f5" font-size="12.5" font-weight="600">Shared memory</text>
+    <text x="392" y="218" fill="#7c8698" font-size="11">Notes, decisions &amp; files</text>
+
+    <!-- Row 3: Agent chat -->
+    <rect x="344" y="240" width="232" height="50" rx="6" fill="#0e1116" stroke="#1d232e" stroke-width="1" />
+    <rect x="354" y="251" width="28" height="28" rx="6" fill="#1c1911" stroke="#3a321b" stroke-width="1" />
+    <g stroke="#fde68a" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M 362.5 262 h 7.5 a 1.5 1.5 0 0 1 1.5 1.5 v 3.5 a 1.5 1.5 0 0 1 -1.5 1.5 h -4.5 l -2 1.8 v -1.8 h -1 a 1.5 1.5 0 0 1 -1.5 -1.5 v -3.5 a 1.5 1.5 0 0 1 1.5 -1.5 z" />
+      <path d="M 371.5 265 h 2 a 1.5 1.5 0 0 1 1.5 1.5 v 3 a 1.5 1.5 0 0 1 -1.5 1.5 h -1 v 1.5 l -1.8 -1.5 h -3.2" />
+    </g>
+    <text x="392" y="262" fill="#eef1f5" font-size="12.5" font-weight="600">Agent chat</text>
+    <text x="392" y="278" fill="#7c8698" font-size="11">Direct messages &amp; handoffs</text>
+  </g>
+
+  <!-- RIGHT COLUMN: Agents & Alerts -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif">
+    <!-- Active agents -->
+    <rect x="696" y="54" width="196" height="80" rx="7" fill="#090b0f" stroke="#1e232e" stroke-width="1.2" />
+    <rect x="708" y="65" width="22" height="22" rx="5" fill="#101d19" stroke="#1d3b31" stroke-width="1" />
+    <circle cx="719" cy="76" r="3.2" fill="#34d399" />
+    <text x="738" y="80.5" fill="#eef1f5" font-size="13" font-weight="600">Active agents</text>
+    <text x="708" y="103" fill="#98a1b0" font-size="11">Claude · Codex · Pi</text>
+    <text x="708" y="120" fill="#7c8698" font-size="11">Antigravity · OpenCode</text>
+
+    <!-- Background agents -->
+    <rect x="696" y="146" width="196" height="74" rx="7" fill="#090b0f" stroke="#1e232e" stroke-width="1.2" />
+    <rect x="708" y="157" width="22" height="22" rx="5" fill="#1d1910" stroke="#3d341b" stroke-width="1" />
+    <path d="M 719.8 162.8 l -4.2 5.6 h 3.2 l -0.7 4.4 l 4.3 -5.6 h -3.2 z" fill="#fde68a" />
+    <text x="738" y="172.5" fill="#eef1f5" font-size="13" font-weight="600">Background agents</text>
+    <text x="708" y="194" fill="#98a1b0" font-size="11">Fix broken builds</text>
+    <text x="708" y="210" fill="#7c8698" font-size="11">Open ready-to-review PRs</text>
+
+    <!-- Your alerts -->
+    <rect x="696" y="232" width="196" height="74" rx="7" fill="#090b0f" stroke="#1e232e" stroke-width="1.2" />
+    <rect x="708" y="243" width="22" height="22" rx="5" fill="#101826" stroke="#1e304d" stroke-width="1" />
+    <path d="M 719 248.8 a 3.6 3.6 0 0 1 3.6 3.6 v 2.4 l 1.1 1.4 h -9.4 l 1.1 -1.4 v -2.4 a 3.6 3.6 0 0 1 3.6 -3.6 z M 717.7 257.6 a 1.4 1.4 0 0 0 2.6 0" stroke="#93c5fd" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+    <text x="738" y="258.5" fill="#eef1f5" font-size="13" font-weight="600">Your alerts</text>
+    <text x="708" y="280" fill="#98a1b0" font-size="11">Phone · Slack · Discord</text>
+    <text x="708" y="296" fill="#7c8698" font-size="11">Only when you're needed</text>
+  </g>
+</svg>

@@ -1,0 +1,6 @@
+apiVersion: biomes.dev/v1
+kind: TeamModels
+spec:
+  coordinator: gemini-4-carbon-high
+  scribe: gemini-4-argon-high
+  embedding: gemini-embedding-2

@@ -1,0 +1,392 @@
+name: "Deterministic build.rs Guard Specs (No Rust Unit Tests & No Code Comments)"
+description: "Verifies the deterministic build.rs policy rejects unit tests, integration tests, and all code comments while allowing clean Rust code with URL strings."
+cases:
+  - name: "Rejects #[test] attribute"
+    kind: build_guard_check
+    source_code: |
+      #[test]
+      fn forbidden() {}
+    expect_reject: true
+    expect_error_contains: "banned Rust test attribute"
+
+  - name: "Rejects #[cfg(test)] and mod tests"
+    kind: build_guard_check
+    source_code: |
+      #[cfg(test)]
+      mod tests {
+          fn helper() {}
+      }
+    expect_reject: true
+    expect_error_contains: "banned Rust test"
+
+  - name: "Rejects #[tokio::test] attribute"
+    kind: build_guard_check
+    source_code: |
+      #[tokio::test]
+      async fn async_forbidden() {}
+    expect_reject: true
+    expect_error_contains: "banned Rust test attribute"
+
+  - name: "Rejects tests/ integration test directory"
+    kind: build_guard_check
+    source_code: |
+      pub fn ok() -> usize { 1 }
+    integration_test_file: |
+      fn integration() {}
+    expect_reject: true
+    expect_error_contains: "tests/"
+
+  - name: "Rejects single-line code comments (//)"
+    kind: build_guard_check
+    source_code: |
+      // this comment is forbidden
+      pub fn add(a: i32, b: i32) -> i32 { a + b }
+    expect_reject: true
+    expect_error_contains: "banned code comment"
+
+  - name: "Rejects doc comments (///)"
+    kind: build_guard_check
+    source_code: |
+      /// doc comments are also comments and are forbidden
+      pub fn add(a: i32, b: i32) -> i32 { a + b }
+    expect_reject: true
+    expect_error_contains: "banned code comment"
+
+  - name: "Rejects block code comments (/* ... */)"
+    kind: build_guard_check
+    source_code: |
+      /* block comment */
+      pub fn add(a: i32, b: i32) -> i32 { a + b }
+    expect_reject: true
+    expect_error_contains: "banned block code comment"
+
+  - name: "Rejects code comments inside build.rs itself"
+    kind: build_guard_check
+    source_code: |
+      pub fn clean() -> i32 { 1 }
+    build_rs_code: |
+      // comment inside build.rs is also banned
+      fn main() {}
+    expect_reject: true
+    expect_error_contains: "banned code comment"
+
+  - name: "Accepts clean comment-free, test-free Rust code with URLs and slash chars in strings"
+    kind: build_guard_check
+    source_code: |
+      pub fn gcs_url(bucket: &str, key: &str) -> String {
+          let slash = '/';
+          let star = '*';
+          let base = "https://storage.googleapis.com";
+          format!("gs://{}/{}{}{}", bucket, key, slash, star)
+      }
+    expect_reject: false
+
+  - name: "Rejects Unicode identifier + raw string lexer desync comment bypass"
+    kind: build_guard_check
+    source_code: |
+      pub fn tricky() {
+          let _ = m!(αr"\""); // hidden comment
+      }
+    expect_reject: true
+    expect_error_contains: "banned code comment"
+
+  - name: "Rejects compound #[cfg(all(test))] attribute"
+    kind: build_guard_check
+    source_code: |
+      #[cfg(all(test))]
+      fn hidden_test() {}
+    expect_reject: true
+    expect_error_contains: "banned Rust test attribute"
+
+  - name: "Rejects split-line # and [test] attribute"
+    kind: build_guard_check
+    source_code: |
+      #
+      [test]
+      fn split_test() {}
+    expect_reject: true
+    expect_error_contains: "banned Rust test attribute"
+
+  - name: "Rejects split-line mod tests and raw-ident mod r#tests"
+    kind: build_guard_check
+    source_code: |
+      mod
+      tests {
+          pub fn x() {}
+      }
+    expect_reject: true
+    expect_error_contains: "banned Rust test module"
+
+  - name: "Rejects raw identifier mod r#tests"
+    kind: build_guard_check
+    source_code: |
+      mod r#tests {
+          pub fn x() {}
+      }
+    expect_reject: true
+    expect_error_contains: "banned Rust test module"
+
+  - name: "Rejects lifetime + raw string lexer desync comment bypass"
+    kind: build_guard_check
+    source_code: |
+      pub fn tricky() {
+          let _ = m!('r"\""); // hidden comment
+      }
+    expect_reject: true
+    expect_error_contains: "banned code comment"
+
+  - name: "Rejects raw-ident + raw string lexer desync comment bypass"
+    kind: build_guard_check
+    source_code: |
+      pub fn tricky() {
+          let _ = m!(r#r"\""); // hidden comment
+      }
+    expect_reject: true
+    expect_error_contains: "banned code comment"
+
+  - name: "Rejects path-qualified #[core::cfg(all(test))] and raw-ident #[r#cfg(r#test)]"
+    kind: build_guard_check
+    source_code: |
+      #[core::cfg(all(test))]
+      fn hidden_test() {}
+    expect_reject: true
+    expect_error_contains: "banned Rust test attribute"
+
+  - name: "Rejects 'r#\" raw-lifetime fallback lexer desync comment bypass"
+    kind: build_guard_check
+    source_code: |
+      pub fn tricky() {
+          let _ = m!('r#"\""); // hidden comment
+          let _ = r#""#;
+      }
+    expect_reject: true
+    expect_error_contains: "banned code comment"
+
+  - name: "Rejects Unicode combining mark lexer desync comment bypass"
+    kind: build_guard_check
+    source_code: "pub fn tricky() {\n    let _ = m!(a\u0301r#\"\\\"\"); // hidden comment\n    let _ = r#\"\"#;\n}\n"
+    expect_reject: true
+    expect_error_contains: "banned code comment"
+
+  - name: "Rejects vertical tab and LRM Rust whitespace in test attributes"
+    kind: build_guard_check
+    source_code: "#\u000b[\u200etest]\nfn hidden_ws_test() {}\n"
+    expect_reject: true
+    expect_error_contains: "banned Rust test attribute"
+
+  - name: "Rejects nested #[cfg(all(test))] inside outer macro attribute"
+    kind: build_guard_check
+    source_code: |
+      wrap!(#[ #[cfg(all(test))] fn f() {} ]);
+    expect_reject: true
+    expect_error_contains: "banned Rust test attribute"
+
+  - name: "Rejects #[path = ...] module redirection in crate src"
+    kind: build_guard_check
+    source_code: |
+      #[path = "../outside.rs"]
+      mod outside;
+    expect_reject: true
+    expect_error_contains: "banned `#[path = ...]`"
+
+  - name: "Rejects include! macro in crate src"
+    kind: build_guard_check
+    source_code: |
+      include!("hidden.inc");
+    expect_reject: true
+    expect_error_contains: "banned `include!`"
+
+  - name: "Rejects literal suffix lexer desync comment bypass"
+    kind: build_guard_check
+    source_code: |
+      pub fn desync() {
+          ignore!(""r"\"");
+      }
+      // hidden comment
+      // "
+    expect_reject: true
+    expect_error_contains: "banned code comment"
+
+  - name: "Rejects #[cfg_attr(all(), path = ...)] module redirection"
+    kind: build_guard_check
+    source_code: |
+      #[cfg_attr(all(), path = "../hidden.rs")]
+      mod hidden;
+    expect_reject: true
+    expect_error_contains: "banned `#[path = ...]`"
+
+  - name: "Rejects use core::prelude::v1::test alias and use core::include"
+    kind: build_guard_check
+    source_code: |
+      use core::prelude::v1::test as check;
+      #[check]
+      fn hidden() {}
+    expect_reject: true
+    expect_error_contains: "banned test/include import"
+
+  - name: "Rejects macro-generated #[$attr] attribute injection"
+    kind: build_guard_check
+    source_code: |
+      macro_rules! mk { ($a:ident) => { #[$a] fn f() {} }; }
+    expect_reject: true
+    expect_error_contains: "banned macro-generated attribute"
+
+  - name: "Rejects leading UTF-8 BOM before banned use import"
+    kind: build_guard_check
+    source_code: "\ufeffuse core::prelude::v1::test as ok;\n#[ok]\nfn bom_test() {}\n"
+    expect_reject: true
+    expect_error_contains: "banned test/include import"
+
+  - name: "Rejects line-1 Rust shebang comment"
+    kind: build_guard_check
+    source_code: |
+      #! hidden shebang comment
+      pub fn ok() {}
+    expect_reject: true
+    expect_error_contains: "shebang comments"
+
+  - name: "Rejects #[$($t)*], # $body, decoy #[$a:meta], and $m! macro bypasses"
+    kind: build_guard_check
+    source_code: |
+      macro_rules! h1 { ($($t:tt)*) => { #[$($t)*] fn t1() {} }; }
+      macro_rules! h2 { ($body:tt) => { # $body fn t2() {} }; }
+      macro_rules! h3 { (#[$a:meta]) => {}; ($a:ident) => { #[$a] fn t3() {} }; }
+      macro_rules! h4 { ($m:ident, $p:literal) => { $m!($p); }; }
+    expect_reject: true
+    expect_error_contains: "banned"
+
+  - name: "Rejects use:: and use{ without whitespace for test imports"
+    kind: build_guard_check
+    source_code: |
+      use::core::prelude::v1::test as ok1;
+      use{core::prelude::v1::test as ok2};
+    expect_reject: true
+    expect_error_contains: "banned test/include import"
+
+  - name: "Rejects standalone # token macro smuggling ($p:tt attribute synthesis)"
+    kind: build_guard_check
+    source_code: |
+      macro_rules! mk_attr { ($p:tt, $a:ident) => { $p [$a] fn f() {} }; }
+      mk_attr!(#, test);
+    expect_reject: true
+    expect_error_contains: "banned standalone `#`"
+
+  - name: "Rejects macro-synthesized dynamic use import aliasing"
+    kind: build_guard_check
+    source_code: |
+      macro_rules! alias_attr { ($a:ident, $b:ident) => { use core::prelude::v1::$a as $b; }; }
+      alias_attr!(test, my_check);
+    expect_reject: true
+    expect_error_contains: "banned dynamic macro `use` import"
+
+  - name: "Rejects dynamic include! via $m $b, include $rest, and multiline $($m)*!"
+    kind: build_guard_check
+    source_code: |
+      macro_rules! c1 { ($m:ident, $b:tt, $p:literal) => { $m $b ($p); }; }
+      macro_rules! c2 { ($($rest:tt)*) => { ::core::include $($rest)* }; }
+      macro_rules! c3 { ($($m:ident)*) => { $($m)
+      *!("hidden.inc"); }; }
+    expect_reject: true
+    expect_error_contains: "banned"
+
+  - name: "Rejects #[cfg_attr(all(), rstest::rstest)] non-test framework attribute"
+    kind: build_guard_check
+    source_code: |
+      #[cfg_attr(all(), rstest::rstest)]
+      fn hidden_rstest() {}
+    expect_reject: true
+    expect_error_contains: "banned Rust test attribute"
+
+  - name: "Rejects non-parenthesis test attribute delimiters (#[tokio::test {}])"
+    kind: build_guard_check
+    source_code: |
+      #[tokio::test {}]
+      async fn hidden_braced_test() {}
+    expect_reject: true
+    expect_error_contains: "banned Rust test attribute"
+
+  - name: "Rejects macro # peeling ($p [$($rest)*]), smuggled use, consecutive repetitions, and standalone $"
+    kind: build_guard_check
+    source_code: |
+      macro_rules! peel { ($p:tt [$ign:ident] $($r:tt)*) => { $p [$($r)*] fn f() {} }; }
+      macro_rules! my_use { ($u:tt, $i:ident) => { $u core::$i as ok; }; }
+      my_use!(use, include);
+      macro_rules! rep { ($($m:ident)* ; $($b:tt)*) => { $($m)* $($b)* ("x"); }; }
+      macro_rules! mk { ($d:tt) => {}; }
+      mk!($);
+    expect_reject: true
+    expect_error_contains: "banned"
+
+  - name: "Rejects #[doc = ...] doc comment and doctest attribute"
+    kind: build_guard_check
+    source_code: |
+      #[doc = "hidden doc comment"]
+      pub fn documented() {}
+    expect_reject: true
+    expect_error_contains: "banned Rust doc attribute"
+
+  - name: "Rejects Round 7 macro bypasses (; and -> separators, $r# metavars, smuggled use/mod)"
+    kind: build_guard_check
+    source_code: |
+      macro_rules! m1 { ($u:tt x;) => { $u core::prelude::v1::test as my_t; }; }
+      macro_rules! m2 { ($($h:tt);* [$x:ident]) => { $($h);* [test] fn f() {} }; }
+      macro_rules! m3 { ($($h:tt)->* [$x:ident]) => { $($h)->* [test] fn g() {} }; }
+      macro_rules! m4 { ($r#h:tt [$x:ident]) => { $r#h [test] fn h() {} }; }
+      macro_rules! m5 { ($m:ident) => { $m tests {} }; }
+      mk_mod!(mod);
+    expect_reject: true
+    expect_error_contains: "banned"
+
+  - name: "Rejects Round 8 macro bypasses (trailing-dot 1. float sep, 0x1e+ hex sep, use _ and mod _ smuggling)"
+    kind: build_guard_check
+    source_code: |
+      macro_rules! m1 { (@emit $($hash:tt)1.*) => { $($hash)1.* [test] fn t() {} }; }
+      macro_rules! m2 { ($u:tt _; { $($inner:tt)* }) => { $u core::prelude::v1::{ $($inner)* }; }; }
+      m2!(use _; { test as my_attr });
+      macro_rules! m3 { ($($m:tt)0x1e+ _) => { $($m)0x1e+tests { fn f() {} } }; }
+      m3!(mod _);
+    expect_reject: true
+    expect_error_contains: "banned"
+
+  - name: "Rejects Round 9 macro bypasses (+= and *= seps, macro_rules!() alias call, r#foo!(mod))"
+    kind: build_guard_check
+    source_code: |
+      macro_rules! r1 { ($($x:ident),*) => { $($x)+=* !("hidden.txt"); }; }
+      macro_rules! r2 { ($($x:ident),*) => { $($x)*=* !("hidden.txt"); }; }
+      h1::macro_rules!(use dummy; test);
+      r#foo!(mod x);
+    expect_reject: true
+    expect_error_contains: "banned"
+
+  - name: "Rejects <- (LArrow) repetition separator macro bypass"
+    kind: build_guard_check
+    source_code: |
+      macro_rules! peel_hash { ($($h:tt)<-+ [$d:meta]) => { $($h)<-* [test] fn f() {} }; }
+    expect_reject: true
+    expect_error_contains: "banned"
+
+  - name: "Rejects separator-dropping $($x:tt),* => $($x)* and !/use/as/::/mod repetition separators"
+    kind: build_guard_check
+    source_code: |
+      macro_rules! glue { ($($x:tt),*) => { $($x)* }; }
+      macro_rules! boom { ($($x:tt)+) => { $($x)!*; }; }
+      macro_rules! s1 { ($($x:tt),+) => { $($x)use*; }; }
+      macro_rules! mk_tests { ($($x:tt),+) => { $($x)mod* { pub fn h() {} } }; }
+    expect_reject: true
+    expect_error_contains: "banned"
+
+  - name: "Rejects nested macro repetition token splicer ($( $($a)+ )*) and macro-smuggled include"
+    kind: build_guard_check
+    source_code: |
+      macro_rules! emit { ( $( ( $($a:tt)+ ) )* ) => { $( $($a)+ )* }; }
+      emit!((include) (!) (("payload.txt")) (;));
+    expect_reject: true
+    expect_error_contains: "banned"
+
+  - name: "Accepts valid Rust code using test as a variable or parameter name"
+    kind: build_guard_check
+    source_code: |
+      pub fn compute(a: i32, test: i32, b: i32) -> i32 {
+          a + test + b
+      }
+    expect_reject: false

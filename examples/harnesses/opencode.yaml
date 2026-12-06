@@ -1,0 +1,29 @@
+apiVersion: biomes.dev/v1
+kind: Harness
+metadata:
+  slug: opencode
+  name: OpenCode
+  description: Auto-detects OpenCode sessions and syncs turns from local session JSON transcripts
+spec:
+  detect:
+    processes: ["opencode"]
+    paths: ["~/.local/share/opencode/storage/session"]
+  transcripts:
+    format: json
+    glob: "~/.local/share/opencode/storage/session/*/*.json"
+    itemsExpr: 'payload.messages'
+    sessionKey: 'file.stem'
+    cwd: 'entry.cwd'
+    model: 'entry.model ?? "opencode"'
+  turns:
+    userWhen: 'entry.role == "user" && entry.content != null'
+    userPrompt: 'entry.content'
+    assistantWhen: 'entry.role == "assistant" && entry.content != null'
+    assistantResponse: 'entry.content'
+    turnNumber: 'turn_index'
+  spawn:
+    command: opencode
+    args: ["run", "--", "{{ prompt }}"]
+  resume:
+    command: opencode
+    args: ["run", "--session", "{{ session_key }}", "--", "{{ prompt }}"]

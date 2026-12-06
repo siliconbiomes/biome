@@ -1,0 +1,852 @@
+name: "Claude Code & Antigravity Plugins, Connected-Team Turn Sync, Threads & Agent Messaging"
+description: "Verifies plugin installation, automatic session & per-turn sync to connected teams, opening a thread on first message to another agent session, full team participation, GCS isolation, and team-scoped search."
+cases:
+  - name: "Antigravity & Claude Code plugins sync sessions & turns to connected teams, messaging opens a thread, and anyone on the team can participate"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "alice@acme.io"
+          display_name: "Alice"
+        expect_status: 200
+        save:
+          alice_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "bob@acme.io"
+          display_name: "Bob"
+        expect_status: 200
+        save:
+          bob_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "charlie@acme.io"
+          display_name: "Charlie"
+        expect_status: 200
+        save:
+          charlie_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "outsider@other.io"
+          display_name: "Outsider"
+        expect_status: 200
+        save:
+          outsider_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          slug: "core-eng"
+          name: "Core Eng"
+        expect_status: 201
+        save:
+          team_a: "body.id"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          slug: "platform-ops"
+          name: "Platform Ops"
+        expect_status: 201
+        save:
+          team_b: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/members"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          email: "bob@acme.io"
+          role: "member"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/members"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          email: "charlie@acme.io"
+          role: "member"
+        expect_status: 201
+
+      - step: cli
+        args:
+          - "plugin"
+          - "install"
+          - "antigravity"
+          - "--target"
+          - "{{ vars.tmp_dir }}/agy-plugin"
+        assert:
+          - "body.installed == true"
+          - 'body.harness == "antigravity"'
+
+      - step: cli
+        args:
+          - "plugin"
+          - "install"
+          - "claude-code"
+          - "--target"
+          - "{{ vars.tmp_dir }}/cc-plugin"
+        assert:
+          - "body.installed == true"
+          - 'body.harness == "claude-code"'
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "session-start"
+          - "--verbose"
+        stdin: |
+          {
+            "conversationId": "agy-conv-101",
+            "modelName": "gemini-4",
+            "hookEventName": "SessionStart",
+            "cwd": "/workspace/biome"
+          }
+        assert:
+          - 'body.mode == "inbound_only"'
+          - 'body.session_key == "agy-conv-101"'
+
+      - step: cli
+        temp_files:
+          transcript:
+            filename: "transcript.jsonl"
+            content: |
+              {"role":"user","content":"Implement Cloud SQL read replicas"}
+              {"role":"assistant","content":"Added Terraform read replica resource and connection pooling config."}
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "turn-end"
+          - "--team"
+          - "{{ vars.team_a }}"
+          - "--team"
+          - "{{ vars.team_b }}"
+          - "--verbose"
+        stdin: |
+          {
+            "conversationId": "agy-conv-101",
+            "modelName": "gemini-4",
+            "transcriptPath": "{{ vars.file_transcript }}",
+            "hookEventName": "Stop",
+            "cwd": "/workspace/biome"
+          }
+        assert:
+          - "body.synced_teams == 2"
+          - "body.results[0].turn.turn_number == 1"
+          - "body.results[1].turn.turn_number == 1"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "turn-end"
+          - "--team"
+          - "{{ vars.team_a }}"
+          - "--team"
+          - "{{ vars.team_b }}"
+          - "--verbose"
+        stdin: |
+          {
+            "conversationId": "agy-conv-101",
+            "modelName": "gemini-4",
+            "lastUserInput": "Run terraform validate",
+            "lastAssistantMessage": "Terraform validation passed with zero diffs.",
+            "hookEventName": "Stop"
+          }
+        assert:
+          - "body.synced_teams == 2"
+          - "body.results[0].turn.turn_number == 2"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_b }}/sessions/agy-conv-101"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        expect_status: 200
+        assert:
+          - 'body.harness == "antigravity"'
+          - "len(body.turns) == 2"
+          - 'body.turns[0].content.response contains "read replica"'
+          - 'body.turns[0].content_blob_uri starts_with ("gs://biome-spec-bucket/teams/" + vars.team_b + "/sessions/")'
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.bob_token }}"
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "session-start"
+          - "--verbose"
+        stdin: |
+          {
+            "session_id": "cc-sess-202",
+            "hook_event_name": "SessionStart",
+            "cwd": "/workspace/biome"
+          }
+        assert:
+          - 'body.mode == "inbound_only"'
+          - 'body.session_key == "cc-sess-202"'
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.bob_token }}"
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "turn-end"
+          - "--verbose"
+        stdin: |
+          {
+            "session_id": "cc-sess-202",
+            "hook_event_name": "Stop",
+            "prompt": "Wire GCS bucket prefix guard",
+            "last_assistant_message": "Enforced teams/<team_id>/ bucket prefix isolation."
+          }
+        assert:
+          - "body.synced_teams == 1"
+          - "body.results[0].turn.turn_number == 1"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "message"
+          - "send"
+          - "--team"
+          - "{{ vars.team_a }}"
+          - "--from"
+          - "agy-conv-101"
+          - "--to"
+          - "cc-sess-202"
+          - "--title"
+          - "Replica + GCS Handoff"
+          - "--message"
+          - "Hey Claude Code session, can you verify the replica IAM binding?"
+        save:
+          direct_thread_id: "body.thread.id"
+          first_msg_blob: "body.message.content_blob_uri"
+        assert:
+          - "body.thread_created == true"
+          - 'body.thread.title == "Replica + GCS Handoff"'
+          - 'body.message.content_blob_uri starts_with ("gs://biome-spec-bucket/teams/" + vars.team_a + "/threads/")'
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "message"
+          - "send"
+          - "--team"
+          - "{{ vars.team_a }}"
+          - "--from"
+          - "agy-conv-101"
+          - "--to"
+          - "cc-sess-202"
+          - "--message"
+          - "Also please check the secret manager binding."
+        assert:
+          - "body.thread_created == false"
+          - "body.thread.id == vars.direct_thread_id"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.charlie_token }}"
+          - "thread"
+          - "reply"
+          - "--team"
+          - "{{ vars.team_a }}"
+          - "--thread"
+          - "{{ vars.direct_thread_id }}"
+          - "--message"
+          - "Charlie jumping in: IAM and Secret Manager bindings both look green!"
+        assert:
+          - "body.thread_id == vars.direct_thread_id"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.charlie_token }}"
+          - "message"
+          - "inbox"
+          - "--team"
+          - "{{ vars.team_a }}"
+          - "--session"
+          - "cc-sess-202"
+        assert:
+          - "len(body.threads) == 1"
+          - "body.threads[0].id == vars.direct_thread_id"
+          - "len(body.threads[0].messages) == 3"
+          - 'body.threads[0].messages[0].content contains "replica IAM binding"'
+          - 'body.threads[0].messages[2].content contains "Charlie jumping in"'
+
+      - step: assert_blobs
+        uri_template: "{{ vars.first_msg_blob }}"
+        expect_contains: "replica IAM binding"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/search"
+        headers:
+          Authorization: "Bearer {{ vars.charlie_token }}"
+        body:
+          query: "replica IAM binding secret manager"
+          provider: "threads"
+        expect_status: 200
+        assert:
+          - "len(body.hits) >= 1"
+          - 'body.hits[0].item_kind == "thread_message"'
+          - 'body.hits[0].provider_slug == "threads"'
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/search"
+        headers:
+          Authorization: "Bearer {{ vars.charlie_token }}"
+        body:
+          query: "Cloud SQL read replica Terraform"
+          provider: "agent:antigravity"
+        expect_status: 200
+        assert:
+          - "len(body.hits) >= 1"
+          - 'body.hits[0].item_kind == "session_turn"'
+          - 'body.hits[0].provider_slug == "agent:antigravity"'
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/threads/{{ vars.direct_thread_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.outsider_token }}"
+        expect_status: 403
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/sessions/cc-sess-202/messages"
+        headers:
+          Authorization: "Bearer {{ vars.outsider_token }}"
+        body:
+          message: "Unauthorized cross-team injection"
+        expect_status: 403
+
+  - name: "Sending messages and reading inbox auto-derives active session without --from or --session"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "alice-auto@acme.io"
+          display_name: "Alice"
+        expect_status: 200
+        save:
+          alice_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "bob-auto@acme.io"
+          display_name: "Bob"
+        expect_status: 200
+        save:
+          bob_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          slug: "auto-eng"
+          name: "Auto Eng"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/members"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          email: "bob-auto@acme.io"
+          role: "member"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          team_ids: ["{{ vars.team_id }}"]
+          session_key: "agy-auto-1"
+          agent_name: "antigravity (gemini-4)"
+          harness: "antigravity"
+        expect_status: 201
+        save:
+          alice_session_id: "body.results[0].session.id"
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.bob_token }}"
+        body:
+          team_ids: ["{{ vars.team_id }}"]
+          session_key: "cc-auto-2"
+          agent_name: "claude-code (claude)"
+          harness: "claude-code"
+        expect_status: 201
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-spec-alice-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "session-start"
+          - "--verbose"
+        stdin: |
+          {
+            "conversationId": "agy-auto-1",
+            "modelName": "gemini-4",
+            "hookEventName": "SessionStart"
+          }
+        assert:
+          - 'body.mode == "inbound_only"'
+          - 'body.session_key == "agy-auto-1"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-spec-bob-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.bob_token }}"
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "session-start"
+          - "--verbose"
+        stdin: |
+          {
+            "session_id": "cc-auto-2",
+            "hook_event_name": "SessionStart"
+          }
+        assert:
+          - 'body.mode == "inbound_only"'
+          - 'body.session_key == "cc-auto-2"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-spec-alice-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "message"
+          - "send"
+          - "--team"
+          - "{{ vars.team_id }}"
+          - "--to"
+          - "cc-auto-2"
+          - "--message"
+          - "Sent without passing --from!"
+        save:
+          auto_thread_id: "body.thread.id"
+        assert:
+          - "body.thread_created == true"
+          - "body.thread.from_session_id == vars.alice_session_id"
+          - "body.message.sender_session_id == vars.alice_session_id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/sessions/cc-auto-2/messages"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          message: "Follow-up via direct API without from_session"
+        expect_status: 201
+        assert:
+          - "body.thread_created == false"
+          - "body.thread.id == vars.auto_thread_id"
+          - "body.message.sender_session_id == vars.alice_session_id"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-spec-bob-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.bob_token }}"
+          - "message"
+          - "inbox"
+          - "--team"
+          - "{{ vars.team_id }}"
+        assert:
+          - "len(body.threads) == 1"
+          - "body.threads[0].id == vars.auto_thread_id"
+          - "len(body.threads[0].messages) == 2"
+
+      - step: cli
+        env:
+          CLAUDE_SESSION_ID: "cc-auto-2"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.bob_token }}"
+          - "message"
+          - "inbox"
+          - "--team"
+          - "{{ vars.team_id }}"
+        assert:
+          - "len(body.threads) == 1"
+          - "body.threads[0].id == vars.auto_thread_id"
+
+  - name: "Plugins inject bio CLI instructions on SessionStart and deliver incoming events/messages once on PostToolUse / PreInvocation"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "alice-hooks@acme.io"
+          display_name: "Alice"
+        expect_status: 200
+        save:
+          alice_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "bob-hooks@acme.io"
+          display_name: "Bob"
+        expect_status: 200
+        save:
+          bob_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          slug: "hooks-eng"
+          name: "Hooks Eng"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/members"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          email: "bob-hooks@acme.io"
+          role: "member"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          team_ids: ["{{ vars.team_id }}"]
+          session_key: "agy-hook-1"
+          agent_name: "antigravity (gemini-4)"
+          harness: "antigravity"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.bob_token }}"
+        body:
+          team_ids: ["{{ vars.team_id }}"]
+          session_key: "cc-hook-2"
+          agent_name: "claude-code (claude)"
+          harness: "claude-code"
+        expect_status: 201
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-hook-agy-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "session-start"
+          - "--team"
+          - "{{ vars.team_id }}"
+        stdin: |
+          {
+            "conversationId": "agy-hook-1",
+            "modelName": "gemini-4",
+            "hookEventName": "SessionStart"
+          }
+        assert:
+          - "len(body.injectSteps) == 1"
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "bio search"'
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "bio note write"'
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "bio message send"'
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "agy-hook-1"'
+          - 'body.injectSteps[0].systemMessage.systemMessage contains vars.team_id'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-hook-cc-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.bob_token }}"
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "session-start"
+        stdin: |
+          {
+            "session_id": "cc-hook-2",
+            "hook_event_name": "SessionStart"
+          }
+        assert:
+          - 'body.hookSpecificOutput.hookEventName == "SessionStart"'
+          - 'body.hookSpecificOutput.additionalContext contains "bio search"'
+          - 'body.hookSpecificOutput.additionalContext contains "bio message send"'
+          - 'body.hookSpecificOutput.additionalContext contains "cc-hook-2"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-hook-cc-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.bob_token }}"
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "post-tool-use"
+        stdin: |
+          {
+            "session_id": "cc-hook-2",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash"
+          }
+        assert:
+          - 'stdout contains "{}"'
+          - '!(stdout contains "additionalContext")'
+          - '!(stdout contains "injectSteps")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-hook-agy-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "message"
+          - "send"
+          - "--team"
+          - "{{ vars.team_id }}"
+          - "--to"
+          - "cc-hook-2"
+          - "--message"
+          - "Heads up Bob: deploy pipeline needs a schema check"
+        assert:
+          - "body.thread_created == true"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/events"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          events:
+            - event_type: "ci.failed"
+              title: "Main build failed on migration check"
+              summary: "0006_team_secrets index syntax warning"
+              tags: ["ci", "urgent"]
+        expect_status: 201
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-hook-cc-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.bob_token }}"
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "post-tool-use"
+        stdin: |
+          {
+            "session_id": "cc-hook-2",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash"
+          }
+        assert:
+          - 'body.hookSpecificOutput.hookEventName == "PostToolUse"'
+          - 'body.hookSpecificOutput.additionalContext contains "[Biome Incoming Updates]"'
+          - 'body.hookSpecificOutput.additionalContext contains "Heads up Bob: deploy pipeline needs a schema check"'
+          - 'body.hookSpecificOutput.additionalContext contains "Main build failed on migration check"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-hook-cc-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.bob_token }}"
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "post-tool-use"
+        stdin: |
+          {
+            "session_id": "cc-hook-2",
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash"
+          }
+        assert:
+          - 'stdout contains "{}"'
+          - '!(stdout contains "additionalContext")'
+          - '!(stdout contains "injectSteps")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-hook-agy-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "post-tool-use"
+        stdin: |
+          {
+            "conversationId": "agy-hook-1",
+            "hookEventName": "PostToolUse"
+          }
+        assert:
+          - 'stdout contains "{}"'
+          - '!(stdout contains "additionalContext")'
+          - '!(stdout contains "injectSteps")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-hook-agy-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "pre-invocation"
+        stdin: |
+          {
+            "conversationId": "agy-hook-1",
+            "hookEventName": "PreInvocation"
+          }
+        assert:
+          - "len(body.injectSteps) == 1"
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "[Biome Incoming Updates]"'
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "Main build failed on migration check"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "/tmp/biome-hook-agy-{{ vars.team_id }}.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.alice_token }}"
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "pre-invocation"
+        stdin: |
+          {
+            "conversationId": "agy-hook-1",
+            "hookEventName": "PreInvocation"
+          }
+        assert:
+          - 'stdout contains "{}"'
+          - '!(stdout contains "additionalContext")'
+          - '!(stdout contains "injectSteps")'

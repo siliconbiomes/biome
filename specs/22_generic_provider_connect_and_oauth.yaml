@@ -1,0 +1,438 @@
+name: "Generic Provider Connect, OAuth2 & Slack Channel Subscriptions Specs"
+description: "Verifies built-in GitHub/GitLab/Slack provider YAMLs, declarative spec.auth (generic OAuth2 saving tokens to team secrets), declarative spec.connect (auto-generating encrypted webhook secrets, upgrading secretRef, automatic remote HTTP registration & manual fallback), webhook challenge handshakes, and timestamped HMAC-SHA256 verification (Slack)."
+cases:
+  - name: "Built-in GitHub, GitLab, and Slack provider YAMLs validate cleanly"
+    kind: http_scenario
+    steps:
+      - step: cli
+        args: ["provider", "validate", "examples/providers/github.yaml"]
+        assert:
+          - 'stdout contains "OK: valid Provider"'
+      - step: cli
+        args: ["provider", "validate", "examples/providers/gitlab.yaml"]
+        assert:
+          - 'stdout contains "OK: valid Provider"'
+      - step: cli
+        args: ["provider", "validate", "examples/providers/slack.yaml"]
+        assert:
+          - 'stdout contains "OK: valid Provider"'
+
+  - name: "Generic OAuth2, declarative provider connect, and Slack channel subscriptions work end-to-end"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "prov-ops@acme.io"
+          display_name: "Provider Ops"
+        expect_status: 200
+        save:
+          token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          slug: "prov-connect-team"
+          name: "Provider Connect Team"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/secrets"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          name: "MOCK_OAUTH_CLIENT_ID"
+          value: "client-123"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/secrets"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          name: "MOCK_OAUTH_CLIENT_SECRET"
+          value: "client-secret-456"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/secrets"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          name: "OLD_DEMO_WEBHOOK_SECRET"
+          value: "old-demo-secret"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/providers"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          enabled: true
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Provider
+            metadata:
+              slug: git-generic
+              name: Generic Git Provider
+            spec:
+              source:
+                type: webhook
+                signature:
+                  header: x-hub-signature-256
+                  algorithm: hmac-sha256
+                  secretRef: OLD_DEMO_WEBHOOK_SECRET
+                  prefix: "sha256="
+              auth:
+                kind: oauth2
+                authorizeUrl: https://example.test/oauth/authorize
+                tokenUrl: "{{ vars.mock_api_base_url }}/oauth/token"
+                scopes: ["admin:repo_hook"]
+                clientIdSecretRef: MOCK_OAUTH_CLIENT_ID
+                clientSecretRef: MOCK_OAUTH_CLIENT_SECRET
+                saveTokenAs: MOCK_GIT_TOKEN
+              connect:
+                webhookSecretRef: MOCK_GIT_WEBHOOK_SECRET
+                params:
+                  repo:
+                    required: true
+                token:
+                  secretRef: MOCK_GIT_TOKEN
+                register:
+                  method: POST
+                  url: "{{ vars.mock_api_base_url }}/repos/{{ params.repo }}/hooks"
+                  headers:
+                    Authorization: "Bearer {{ auth_token }}"
+                  body:
+                    events: ["pull_request", "push"]
+                    config:
+                      url: "{{ webhook_url }}"
+                      secret: "{{ webhook_secret }}"
+                  remoteIdExpr: 'str(response.id)'
+                manualInstructions: "Paste {{ webhook_url }} with secret {{ webhook_secret }} into {{ params.repo }}"
+              events:
+                git.pr.opened:
+                  fields:
+                    repo:
+                      type: string
+                      required: true
+              rules:
+                - name: pr-opened
+                  when: 'headers["x-github-event"] == "pull_request" && payload.action == "opened"'
+                  extract:
+                    eventType: '"git.pr.opened"'
+                    actor: 'payload.actor'
+                    title: 'payload.title'
+                    metadata:
+                      repo: 'payload.repo'
+        expect_status: 201
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "provider"
+          - "auth"
+          - "git-generic"
+          - "--team"
+          - "{{ vars.team_id }}"
+          - "--no-open"
+        save:
+          auth_url: "body.authorize_url"
+        assert:
+          - 'body.save_token_as == "MOCK_GIT_TOKEN"'
+          - 'body.authorize_url contains "client_id=client-123"'
+          - 'body.authorize_url contains "state="'
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/providers/git-generic/connect"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          params:
+            repo: "siliconbiomes/biome"
+          manual: true
+        expect_status: 200
+        save:
+          generated_secret: "body.webhook_secret"
+        assert:
+          - 'body.mode == "manual"'
+          - 'body.secret_ref == "MOCK_GIT_WEBHOOK_SECRET"'
+          - 'body.manual_instructions contains "siliconbiomes/biome"'
+          - 'body.webhook_url contains "/api/v1/ingest/webhook/"'
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/git-generic"
+        headers:
+          x-github-event: "pull_request"
+        hmac_sha256:
+          header: "x-hub-signature-256"
+          prefix: "sha256="
+          secret: "old-demo-secret"
+        body:
+          action: "opened"
+          actor: "alice"
+          title: "Old secret should fail"
+          repo: "siliconbiomes/biome"
+        expect_status: 401
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/git-generic"
+        headers:
+          x-github-event: "pull_request"
+        hmac_sha256:
+          header: "x-hub-signature-256"
+          prefix: "sha256="
+          secret: "{{ vars.generated_secret }}"
+        body:
+          action: "opened"
+          actor: "alice"
+          title: "Encrypted secret works!"
+          repo: "siliconbiomes/biome"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/secrets"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          name: "MOCK_GIT_TOKEN"
+          value: "gho_team_token_777"
+        expect_status: 201
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "provider"
+          - "connect"
+          - "git-generic"
+          - "--team"
+          - "{{ vars.team_id }}"
+          - "--param"
+          - "repo=siliconbiomes/biome"
+          - "--rotate-secret"
+        assert:
+          - 'body.mode == "automatic"'
+          - 'body.remote_id == "9001"'
+          - 'body.secret_ref == "MOCK_GIT_WEBHOOK_SECRET"'
+
+      - step: assert_webhooks
+        min_count: 1
+        assert:
+          - 'webhooks[0].path == "/repos/siliconbiomes/biome/hooks"'
+          - 'webhooks[0].headers["authorization"] == "Bearer gho_team_token_777"'
+          - 'webhooks[0].body.events[0] == "pull_request"'
+          - 'webhooks[0].body.events[1] == "push"'
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/secrets"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          name: "SLACK_SIGNING_SECRET"
+          value: "slack-signing-xyz"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/secrets"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          name: "SLACK_BOT_TOKEN"
+          value: "xoxb-slack-bot-999"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/providers"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          enabled: true
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Provider
+            metadata:
+              slug: slack-team
+              name: Slack Team Channels
+            spec:
+              source:
+                type: webhook
+                signature:
+                  header: x-slack-signature
+                  algorithm: hmac-sha256
+                  timestampHeader: x-slack-request-timestamp
+                  signatureVersion: "v0"
+                  prefix: "v0="
+                  secretRef: SLACK_SIGNING_SECRET
+                challenge:
+                  when: 'payload.type == "url_verification"'
+                  responseExpr: 'payload.challenge'
+                  responseKey: challenge
+              connect:
+                webhookSecretRef: SLACK_SIGNING_SECRET
+                params:
+                  channel:
+                    required: true
+                token:
+                  secretRef: SLACK_BOT_TOKEN
+                register:
+                  method: POST
+                  url: "{{ vars.mock_api_base_url }}/slack/conversations.join"
+                  headers:
+                    Authorization: "Bearer {{ auth_token }}"
+                  body:
+                    channel: "{{ params.channel }}"
+                  remoteIdExpr: 'response.channel.id'
+              events:
+                slack.message:
+                  fields:
+                    channel:
+                      type: string
+                      required: true
+              rules:
+                - name: slack-subscribed-channel
+                  when: 'payload.type == "event_callback" && payload.event.type == "message" && payload.event.channel in ["C01234567"] && payload.event.bot_id == null'
+                  extract:
+                    eventType: '"slack.message"'
+                    actor: 'payload.event.user'
+                    title: '`Slack message in #{{ payload.event.channel }}`'
+                    summary: 'payload.event.text'
+                    tags: '["slack", payload.event.channel]'
+                    metadata:
+                      channel: 'payload.event.channel'
+        expect_status: 201
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "provider"
+          - "connect"
+          - "slack-team"
+          - "--team"
+          - "{{ vars.team_id }}"
+          - "--param"
+          - "channel=C01234567"
+        assert:
+          - 'body.mode == "automatic"'
+          - 'body.remote_id == "C01234567"'
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/slack-team"
+        headers:
+          x-slack-request-timestamp: "1700000000"
+        hmac_sha256:
+          header: "x-slack-signature"
+          prefix: "v0="
+          secret: "slack-signing-xyz"
+          timestamp: "1700000000"
+          version: "v0"
+        body:
+          type: "url_verification"
+          challenge: "slack_challenge_token_42"
+        expect_status: 200
+        assert:
+          - 'body.challenge == "slack_challenge_token_42"'
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/slack-team"
+        headers:
+          x-slack-request-timestamp: "1700000001"
+        hmac_sha256:
+          header: "x-slack-signature"
+          prefix: "v0="
+          secret: "slack-signing-xyz"
+          timestamp: "1700000001"
+          version: "v0"
+        body:
+          type: "event_callback"
+          event:
+            type: "message"
+            channel: "C01234567"
+            user: "U999"
+            text: "Production checkout error rate spiked after v2.4"
+            ts: "1700000001.0001"
+        expect_status: 201
+        save:
+          slack_event_id: "body.event.id"
+        assert:
+          - 'body.event.event_type == "slack.message"'
+          - 'body.event.summary contains "checkout error rate"'
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/slack-team"
+        headers:
+          x-slack-request-timestamp: "1700000001"
+          x-slack-retry-num: "1"
+          x-slack-retry-reason: "http_timeout"
+        hmac_sha256:
+          header: "x-slack-signature"
+          prefix: "v0="
+          secret: "slack-signing-xyz"
+          timestamp: "1700000001"
+          version: "v0"
+        body:
+          type: "event_callback"
+          event:
+            type: "message"
+            channel: "C01234567"
+            user: "U999"
+            text: "Production checkout error rate spiked after v2.4"
+            ts: "1700000001.0001"
+        expect_status: 200
+        assert:
+          - 'body.status == "duplicate"'
+          - "body.deduplicated == true"
+          - "body.ingested == 0"
+          - 'body.event.id == vars.slack_event_id'
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/slack-team"
+        headers:
+          x-slack-request-timestamp: "1700000002"
+        hmac_sha256:
+          header: "x-slack-signature"
+          prefix: "v0="
+          secret: "slack-signing-xyz"
+          timestamp: "1700000002"
+          version: "v0"
+        body:
+          type: "event_callback"
+          event:
+            type: "message"
+            channel: "C_OTHER_CHANNEL"
+            user: "U999"
+            text: "Unsubscribed channel chatter"
+            ts: "1700000002.0001"
+        expect_status: 202
+        assert:
+          - 'body.status == "filtered"'
+          - "body.matched == false"

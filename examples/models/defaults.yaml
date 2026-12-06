@@ -1,0 +1,248 @@
+apiVersion: biomes.dev/v1
+kind: ModelDefaults
+defaults:
+  coordinator:
+    provider: gemini
+    model: gemini-4-carbon-high
+  scribe:
+    provider: gemini
+    model: gemini-4-argon-high
+  worker:
+    provider: gemini
+    model: gemini-4-neon-high
+  embedding:
+    provider: gemini
+    model: gemini-embedding-2
+providers:
+  - slug: anthropic
+    label: Anthropic
+    secretName: ANTHROPIC_API_KEY
+    envVars:
+      - ANTHROPIC_API_KEY
+      - CLAUDE_API_KEY
+    models:
+      coordinator: claude-haiku-5-5
+      scribe: claude-haiku-5-5
+      worker: claude-sonnet-5-5
+    availableModels:
+      coordinator:
+        - claude-haiku-5-5
+        - claude-sonnet-5-5
+      scribe:
+        - claude-haiku-5-5
+        - claude-sonnet-5-5
+      worker:
+        - claude-sonnet-5-5
+        - claude-opus-5-5
+        - claude-haiku-5-5
+  - slug: gemini
+    label: Google Gemini
+    secretName: GEMINI_API_KEY
+    envVars:
+      - GEMINI_API_KEY
+      - GOOGLE_API_KEY
+    models:
+      coordinator: gemini-4-carbon-high
+      scribe: gemini-4-argon-high
+      worker: gemini-4-neon-high
+      embedding: gemini-embedding-2
+    availableModels:
+      coordinator:
+        - gemini-4-carbon-high
+        - gemini-4-argon-high
+        - gemini-4-neon-high
+        - gemini-3.8-flash
+      scribe:
+        - gemini-4-argon-high
+        - gemini-4-carbon-high
+        - gemini-3.5-flash-lite
+      worker:
+        - gemini-4-neon-high
+        - gemini-4-carbon-high
+        - gemini-4-argon-high
+      embedding:
+        - gemini-embedding-2
+        - gemini-embedding-001
+  - slug: openai
+    label: OpenAI
+    secretName: OPENAI_API_KEY
+    envVars:
+      - OPENAI_API_KEY
+    models:
+      coordinator: gpt-6.2-sol
+      scribe: gpt-6-luna
+      worker: gpt-6.2-sol
+      embedding: text-embedding-3-small
+    availableModels:
+      coordinator:
+        - gpt-6.2-sol
+        - gpt-6-luna
+      scribe:
+        - gpt-6-luna
+        - gpt-6.2-sol
+      worker:
+        - gpt-6.2-sol
+        - gpt-6-luna
+      embedding:
+        - text-embedding-3-small
+        - text-embedding-3-large
+  - slug: openrouter
+    label: OpenRouter
+    secretName: OPENROUTER_API_KEY
+    envVars:
+      - OPENROUTER_API_KEY
+    models:
+      coordinator: google/gemini-4-carbon-high
+      scribe: google/gemini-4-argon-high
+      worker: google/gemini-4-neon-high
+      embedding: openai/text-embedding-3-small
+    availableModels:
+      coordinator:
+        - google/gemini-4-carbon-high
+        - google/gemini-4-argon-high
+        - anthropic/claude-haiku-5-5
+      scribe:
+        - google/gemini-4-argon-high
+        - google/gemini-4-carbon-high
+        - anthropic/claude-haiku-5-5
+      worker:
+        - google/gemini-4-neon-high
+        - anthropic/claude-sonnet-5-5
+      embedding:
+        - openai/text-embedding-3-small
+        - google/gemini-embedding-001
+  - slug: bedrock
+    label: AWS Bedrock
+    secretName: AWS_BEARER_TOKEN_BEDROCK
+    envVars:
+      - AWS_BEARER_TOKEN_BEDROCK
+      - BEDROCK_API_KEY
+    models:
+      coordinator: us.anthropic.claude-haiku-5-5
+      scribe: us.anthropic.claude-haiku-5-5
+      worker: us.anthropic.claude-sonnet-5-5
+      embedding: amazon.titan-embed-text-v2:0
+    availableModels:
+      coordinator:
+        - us.anthropic.claude-haiku-5-5
+        - us.anthropic.claude-sonnet-5-5
+      scribe:
+        - us.anthropic.claude-haiku-5-5
+        - us.anthropic.claude-sonnet-5-5
+      worker:
+        - us.anthropic.claude-sonnet-5-5
+        - us.anthropic.claude-haiku-5-5
+      embedding:
+        - amazon.titan-embed-text-v2:0
+  - slug: vertex
+    label: Google Cloud Vertex AI
+    secretName: VERTEX_API_KEY
+    envVars:
+      - VERTEX_API_KEY
+      - GOOGLE_CLOUD_API_KEY
+    models:
+      coordinator: gemini-4-carbon-high
+      scribe: gemini-4-argon-high
+      worker: gemini-4-neon-high
+      embedding: gemini-embedding-2
+    availableModels:
+      coordinator:
+        - gemini-4-carbon-high
+        - gemini-4-argon-high
+        - gemini-4-neon-high
+        - gemini-3.8-flash
+      scribe:
+        - gemini-4-argon-high
+        - gemini-4-carbon-high
+        - gemini-3.5-flash-lite
+      worker:
+        - gemini-4-neon-high
+        - gemini-4-carbon-high
+        - gemini-4-argon-high
+      embedding:
+        - gemini-embedding-2
+        - gemini-embedding-001
+  - slug: cli
+    label: Local CLI Harness (your subscription)
+    secretName: BIOME_CLI_HARNESS
+    requiresApiKey: false
+    envVars:
+      - BIOME_CLI_HARNESS
+    models:
+      coordinator: auto
+      scribe: auto
+      worker: auto
+    availableModels:
+      coordinator:
+        - auto
+        - claude
+        - pi
+        - agy
+        - codex
+        - gemini
+      scribe:
+        - auto
+        - claude
+        - pi
+        - agy
+        - codex
+        - gemini
+      worker:
+        - auto
+        - agy
+        - claude
+        - codex
+        - gemini
+        - pi
+        - opencode
+  - slug: ollama
+    label: Local (Ollama)
+    secretName: LOCAL_MODEL_BASE_URL
+    requiresApiKey: false
+    defaultBaseUrl: http://127.0.0.1:11434/v1
+    envVars:
+      - OLLAMA_HOST
+      - LOCAL_MODEL_BASE_URL
+    models:
+      coordinator: qwen3:8b
+      scribe: qwen3:8b
+      worker: qwen3:8b
+      embedding: qwen3-embedding:0.6b
+    availableModels:
+      coordinator:
+        - qwen3:8b
+        - llama3.3
+      scribe:
+        - qwen3:8b
+        - llama3.3
+      worker:
+        - qwen3:8b
+        - llama3.3
+      embedding:
+        - qwen3-embedding:0.6b
+        - embeddinggemma
+        - nomic-embed-text
+        - mxbai-embed-large
+  - slug: local
+    label: Local (OpenAI-compatible / LM Studio / vLLM)
+    secretName: LOCAL_MODEL_BASE_URL
+    requiresApiKey: false
+    defaultBaseUrl: http://127.0.0.1:1234/v1
+    envVars:
+      - LOCAL_MODEL_BASE_URL
+    models:
+      coordinator: qwen3:8b
+      scribe: qwen3:8b
+      worker: qwen3:8b
+      embedding: qwen3-embedding:0.6b
+    availableModels:
+      coordinator:
+        - qwen3:8b
+      scribe:
+        - qwen3:8b
+      worker:
+        - qwen3:8b
+      embedding:
+        - qwen3-embedding:0.6b
+        - embeddinggemma
+        - nomic-embed-text

@@ -1,0 +1,35 @@
+apiVersion: biomes.dev/v1
+kind: Harness
+metadata:
+  slug: codex
+  name: Codex CLI
+  description: Auto-detects OpenAI Codex CLI sessions and syncs completed turns from ~/.codex/sessions rollout transcripts
+spec:
+  detect:
+    processes: ["codex"]
+    paths: ["~/.codex/sessions"]
+  transcripts:
+    format: jsonl
+    glob: "~/.codex/sessions/*/*/*/rollout-*.jsonl"
+    sessionKey: 'entry.payload.id ?? file.stem'
+    cwd: 'entry.payload.cwd'
+    model: 'entry.payload.model ?? "codex"'
+  turns:
+    userWhen: 'entry.type == "response_item" && entry.payload.role == "user"'
+    userPrompt: 'entry.payload.content'
+    assistantWhen: 'entry.type == "response_item" && entry.payload.role == "assistant"'
+    assistantResponse: 'entry.payload.content'
+    turnNumber: 'turn_index'
+  spawn:
+    command: codex
+    args: ["exec", "--", "{{ prompt }}"]
+  resume:
+    command: codex
+    args: ["exec", "resume", "{{ session_key }}", "--", "{{ prompt }}"]
+  complete:
+    command: codex
+    args: ["exec", "--sandbox", "read-only", "--ephemeral"]
+    outputFileArgs: ["--output-last-message", "{{ output_file }}"]
+    modelArgs: ["-m", "{{ model }}"]
+    tailArgs: ["-"]
+    stdin: "{{ combined_prompt }}"

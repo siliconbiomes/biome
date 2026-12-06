@@ -1,0 +1,497 @@
+name: "Worker Skills Specs (Folder, Git Repo, Rule Pinning, Team Config & Security)"
+description: "Verifies local folder & git repo worker skill discovery, bio skills add/list/sync/remove, per-rule pinned & unfiltered skill injection into spawned workers, team-level worker_skills config, and security validation."
+cases:
+  - name: "CLI bio skills manages local folder and git repo sources with sync and remove"
+    kind: http_scenario
+    steps:
+      - step: git_repo
+        dir: "skills-repo"
+        files:
+          "skills/fix-ci/SKILL.md": |
+            ---
+            name: fix-ci
+            description: >-
+              Diagnose failing CI workflows, reproduce the failing test locally, and open a Draft PR.
+            ---
+
+            # Fix CI Skill
+
+            1. Inspect the failing test output from the CI event.
+            2. Run the targeted test locally and apply the minimal fix.
+            3. Open a Draft PR with verification output.
+        commit_message: "add fix-ci skill"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/skills-cfg.toml"
+        temp_files:
+          local_pr_skill:
+            filename: "local-skills/pr-review/SKILL.md"
+            content: |
+              ---
+              name: pr-review
+              description: Review pull requests for security, correctness, and regressions.
+              ---
+
+              # PR Review Skill
+
+              Check auth boundaries, error handling, and missing tests before approving.
+        args:
+          - "skills"
+          - "add"
+          - "{{ vars.tmp_dir }}/local-skills"
+          - "--name"
+          - "local-pack"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/skills-data"
+        assert:
+          - 'body.scope == "local"'
+          - 'body.source.kind == "dir"'
+          - 'body.skills_count == 1'
+          - 'body.skills[0].name == "pr-review"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/skills-cfg.toml"
+        args:
+          - "skills"
+          - "add"
+          - "file://{{ vars.tmp_dir }}/skills-repo"
+          - "--name"
+          - "team-repo"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/skills-data"
+        assert:
+          - 'body.scope == "local"'
+          - 'body.source.kind == "git"'
+          - 'body.skills_count == 1'
+          - 'body.skills[0].name == "fix-ci"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/skills-cfg.toml"
+        args:
+          - "skills"
+          - "list"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/skills-data"
+        assert:
+          - "body.skills_count == 2"
+          - 'stdout contains "pr-review"'
+          - 'stdout contains "fix-ci"'
+
+      - step: git_repo
+        dir: "skills-repo"
+        files:
+          "skills/incident-triage/SKILL.md": |
+            ---
+            name: incident-triage
+            description: Triage production incidents and post structured status notes.
+            ---
+
+            # Incident Triage Skill
+
+            Collect recent deploys, error traces, and write a Biome note.
+        commit_message: "add incident-triage skill"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/skills-cfg.toml"
+        args:
+          - "skills"
+          - "sync"
+          - "team-repo"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/skills-data"
+        assert:
+          - "body.synced_count == 1"
+          - "body.synced[0].skills_count == 2"
+          - 'stdout contains "incident-triage"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/skills-cfg.toml"
+        args:
+          - "skills"
+          - "remove"
+          - "team-repo"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/skills-data"
+        assert:
+          - "body.removed == 1"
+          - "body.remaining == 1"
+
+  - name: "Spawned local workers receive available skills catalog and pinned rule skills from folder and git repo"
+    kind: http_scenario
+    steps:
+      - step: git_repo
+        dir: "repo-skills"
+        files:
+          "skills/fix-ci/SKILL.md": |
+            ---
+            name: fix-ci
+            description: Reproduce failing CI tests and apply a minimal verified fix.
+            ---
+
+            # Fix CI Instructions
+
+            Always reproduce the exact assertion failure before editing code.
+          "skills/release-notes/SKILL.md": |
+            ---
+            name: release-notes
+            description: Draft concise changelog entries from merged pull requests.
+            ---
+
+            # Release Notes
+
+            Summarize user-facing changes only.
+        commit_message: "initial worker skills repo"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-skills-cfg.toml"
+          BIOME_LOCAL_SPAWN_CMD: 'printf "SKILLS=%s\nDIRS=%s\nPROMPT=%s\n" "$BIOME_WORKER_SKILLS" "$BIOME_WORKER_SKILLS_DIRS" "$BIOME_SPAWN_PROMPT" > "{{ vars.tmp_dir }}/worker-run-$BIOME_SPAWN_TITLE.txt"'
+        temp_files:
+          dir_skill:
+            filename: "extra-skills/sec-check/SKILL.md"
+            content: |
+              ---
+              name: sec-check
+              description: Audit code changes for injection and auth bypass vulnerabilities.
+              ---
+
+              # Security Check Skill
+
+              Inspect input validation and authorization checks.
+        args:
+          - "setup"
+          - "--local"
+          - "--local-port"
+          - "17435"
+          - "--local-data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/local-skills-cfg.toml"
+          - "--dev-email"
+          - "skills-worker@acme.dev"
+          - "--plugin"
+          - "none"
+          - "--no-github-provider"
+          - "--non-interactive"
+        save:
+          local_team_id: "body.team.id"
+        assert:
+          - "body.local_mode == true"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-skills-cfg.toml"
+        args:
+          - "skills"
+          - "add"
+          - "{{ vars.tmp_dir }}/extra-skills"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+        assert:
+          - "body.skills_count == 1"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-skills-cfg.toml"
+        args:
+          - "auth"
+          - "create-token"
+          - "--name"
+          - "skills-spec"
+        save:
+          local_token: "body.token"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-skills-cfg.toml"
+        temp_files:
+          ci_provider:
+            filename: "ci-provider.yaml"
+            content: |
+              apiVersion: biomes.dev/v1
+              kind: Provider
+              metadata:
+                slug: ci-bot
+                name: CI Bot
+              spec:
+                source:
+                  type: webhook
+                rules:
+                  - name: ci_failed
+                    when: 'payload.kind == "ci_failed"'
+                    extract:
+                      eventType: '"ci.failed"'
+                      externalId: 'payload.id'
+                      actor: '"github-actions"'
+                      title: 'payload.title'
+                      summary: 'payload.summary'
+                      tags: '["ci", payload.mode]'
+                      metadata:
+                        mode: 'payload.mode'
+        args:
+          - "provider"
+          - "apply"
+          - "--file"
+          - "{{ vars.file_ci_provider }}"
+        assert:
+          - 'body.slug == "ci-bot"'
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17435/api/v1/teams/{{ vars.local_team_id }}/coordinator/rules"
+        headers:
+          Authorization: "Bearer {{ vars.local_token }}"
+        body:
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: CoordinatorRule
+            metadata:
+              slug: pinned-ci-skill-rule
+              name: Spawn CI fixer with pinned git repo skill
+            spec:
+              on: ["provider"]
+              when: 'event.provider_slug == "ci-bot" && event.metadata.mode == "pinned"'
+              stopAfterMatch: true
+              actions:
+                - type: spawn_worker
+                  approvalRequired: false
+                  skillsRepo: "file://{{ vars.tmp_dir }}/repo-skills"
+                  skills:
+                    - fix-ci
+                  title: "pinned"
+                  prompt: "Fix test failure: {{ event.summary }}"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17435/api/v1/teams/{{ vars.local_team_id }}/coordinator/rules"
+        headers:
+          Authorization: "Bearer {{ vars.local_token }}"
+        body:
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: CoordinatorRule
+            metadata:
+              slug: catalog-skill-rule
+              name: Spawn worker with configured available skills catalog
+            spec:
+              on: ["provider"]
+              when: 'event.provider_slug == "ci-bot" && event.metadata.mode == "catalog"'
+              stopAfterMatch: true
+              actions:
+                - type: spawn_worker
+                  approvalRequired: false
+                  title: "catalog"
+                  prompt: "Inspect repo issue: {{ event.summary }}"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17435/api/v1/ingest/webhook/{{ vars.local_team_id }}/ci-bot"
+        body:
+          kind: "ci_failed"
+          id: "run-pinned-1"
+          mode: "pinned"
+          title: "test_cart failed"
+          summary: "assert 19.998 == 20.0 in tests/test_cart.py"
+        expect_status: 201
+
+      - step: assert_file
+        path: "{{ vars.tmp_dir }}/worker-run-pinned.txt"
+        assert:
+          - 'content contains "SKILLS=fix-ci"'
+          - 'content contains "## Assigned Worker Skills"'
+          - 'content contains "Always reproduce the exact assertion failure before editing code."'
+          - '!(content contains "release-notes")'
+          - '!(content contains "sec-check")'
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17435/api/v1/ingest/webhook/{{ vars.local_team_id }}/ci-bot"
+        body:
+          kind: "ci_failed"
+          id: "run-catalog-1"
+          mode: "catalog"
+          title: "audit needed"
+          summary: "Check new auth middleware"
+        expect_status: 201
+
+      - step: assert_file
+        path: "{{ vars.tmp_dir }}/worker-run-catalog.txt"
+        assert:
+          - 'content contains "SKILLS=sec-check"'
+          - 'content contains "## Available Worker Skills"'
+          - 'content contains "Audit code changes for injection and auth bypass vulnerabilities."'
+          - 'content contains "SKILL.md"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-skills-cfg.toml"
+        args:
+          - "stream"
+          - "--once"
+          - "--json"
+        assert:
+          - 'stdout contains "skills [fix-ci]"'
+          - 'stdout contains "skills [sec-check]"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/local-skills-cfg.toml"
+        args:
+          - "server"
+          - "stop"
+          - "--port"
+          - "17435"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+        assert:
+          - "body.stopped == true"
+
+  - name: "Team coordinator config validates and rejects unsafe worker_skills sources"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "skills-sec@acme.dev"
+          display_name: "Skills Admin"
+        expect_status: 200
+        save:
+          token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          slug: "skills-sec-team"
+          name: "Skills Security Team"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          worker_skills:
+            - kind: "git"
+              source: "https://github.com/siliconbiomes/agent-skills.git"
+              ref: "main"
+              subdir: "skills"
+              name: "org-skills"
+        expect_status: 200
+        assert:
+          - "len(body.config.worker_skills) == 1"
+          - 'body.config.worker_skills[0].name == "org-skills"'
+          - 'body.config.worker_skills[0].ref == "main"'
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          worker_skills:
+            - kind: "git"
+              source: "--upload-pack=sh -c id"
+        expect_status: 400
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          worker_skills:
+            - kind: "git"
+              source: "ext::sh -c id"
+        expect_status: 400
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          worker_skills:
+            - kind: "dir"
+              source: "/tmp/../etc"
+        expect_status: 400
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          worker_skills:
+            - kind: "dir"
+              source: "/tmp/valid-local-dir"
+        expect_status: 400
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          worker_skills:
+            - kind: "git"
+              source: "file:///tmp/repo"
+        expect_status: 400
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          worker_skills:
+            - kind: "git"
+              source: "https://169.254.169.254/latest/meta-data.git"
+        expect_status: 400
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          worker_skills:
+            - kind: "git"
+              source: "https://localhost/evil/repo.git"
+        expect_status: 400
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/config"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          worker_skills:
+            - kind: "git"
+              source: "https://github.com/siliconbiomes/agent-skills.git"
+              name: "../../evil"
+        expect_status: 400
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/sec-cfg.toml"
+        args:
+          - "skills"
+          - "add"
+          - "ext::sh -c id"
+        expect_exit_code: 1
+        assert:
+          - 'stderr contains "invalid git repository URL"'

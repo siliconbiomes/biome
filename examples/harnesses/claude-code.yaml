@@ -1,0 +1,33 @@
+apiVersion: biomes.dev/v1
+kind: Harness
+metadata:
+  slug: claude-code
+  name: Claude Code
+  description: Auto-detects Claude Code sessions and syncs completed assistant turns from ~/.claude/projects transcripts
+spec:
+  detect:
+    processes: ["claude"]
+    paths: ["~/.claude/projects"]
+  transcripts:
+    format: jsonl
+    glob: "~/.claude/projects/*/*.jsonl"
+    sessionKey: 'entry.sessionId ?? file.stem'
+    cwd: 'entry.cwd'
+    model: 'entry.message.model ?? "claude"'
+  turns:
+    userWhen: 'entry.type == "user" && entry.message.content != null'
+    userPrompt: 'entry.message.content'
+    assistantWhen: 'entry.type == "assistant" && entry.message.content != null'
+    assistantResponse: 'entry.message.content'
+    turnNumber: 'turn_index'
+  spawn:
+    command: claude
+    args: ["-p", "--", "{{ prompt }}"]
+  resume:
+    command: claude
+    args: ["--resume", "{{ session_key }}", "-p", "--", "{{ prompt }}"]
+  complete:
+    command: claude
+    args: ["-p", "--output-format", "text", "--no-session-persistence", "--tools", "", "--system-prompt", "{{ system_prompt }}"]
+    modelArgs: ["--model", "{{ model }}"]
+    stdin: "{{ user_prompt }}"

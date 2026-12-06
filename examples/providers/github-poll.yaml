@@ -1,0 +1,237 @@
+apiVersion: biomes.dev/v1
+kind: Provider
+metadata:
+  slug: github-poll
+  name: GitHub (Local Poll)
+  description: Polls GitHub repository PRs, issues, review comments, pushes, and GitHub Actions CI runs locally using `gh auth token` — no public webhook URL required
+spec:
+  source:
+    type: poll
+    poll:
+      url: 'https://api.github.com/repos/{{ params.repo }}/events?per_page=20'
+      intervalSeconds: 60
+      headers:
+        Authorization: 'Bearer {{ secrets.GITHUB_TOKEN }}'
+        Accept: application/vnd.github+json
+        X-GitHub-Api-Version: "2022-11-28"
+        User-Agent: biome-local
+      endpoints:
+        - url: 'https://api.github.com/repos/{{ params.repo }}/actions/runs?per_page=10'
+          itemsExpr: 'payload.workflow_runs'
+          sourceHeader: actions_runs
+  connect:
+    params:
+      repo:
+        required: true
+        description: "GitHub repository in owner/repo format (e.g. siliconbiomes/biome)"
+    token:
+      secretRef: GITHUB_TOKEN
+      envVar: GITHUB_TOKEN
+      cliFallback: ["gh", "auth", "token"]
+    manualInstructions: |
+      Local GitHub polling is active for {{ params.repo }}.
+      - Polls /events and /actions/runs every 60s (PRs, issues, comments, pushes, and CI runs)
+      - Trigger an immediate poll anytime with: bio provider poll github-poll
+  events:
+    github.pr.opened:
+      description: A GitHub pull request was opened
+      fields:
+        repo:
+          type: string
+          required: true
+        url:
+          type: string
+          required: true
+    github.pr.synchronize:
+      description: New commits were pushed to an open PR
+      fields:
+        repo:
+          type: string
+          required: true
+    github.pr.reopened:
+      description: A previously closed PR was reopened
+      fields:
+        repo:
+          type: string
+          required: true
+    github.pr.closed:
+      description: A PR was closed or merged
+      fields:
+        repo:
+          type: string
+          required: true
+    github.comment.created:
+      description: A new comment was posted on a PR or issue
+      fields:
+        repo:
+          type: string
+          required: true
+        url:
+          type: string
+          required: true
+    github.review_comment.created:
+      description: A new code review comment was posted on a PR
+      fields:
+        repo:
+          type: string
+          required: true
+        url:
+          type: string
+          required: true
+    github.issue.opened:
+      description: A GitHub issue was opened
+      fields:
+        repo:
+          type: string
+          required: true
+        url:
+          type: string
+          required: true
+    github.issue.reopened:
+      description: A GitHub issue was reopened
+      fields:
+        repo:
+          type: string
+          required: true
+    github.issue.closed:
+      description: A GitHub issue was closed
+      fields:
+        repo:
+          type: string
+          required: true
+    github.push:
+      description: Commits were pushed to a branch
+      fields:
+        repo:
+          type: string
+          required: true
+        ref:
+          type: string
+          required: true
+    github.ci.failed:
+      description: A GitHub Actions workflow run failed or timed out
+      fields:
+        repo:
+          type: string
+          required: true
+        workflow:
+          type: string
+          required: true
+        branch:
+          type: string
+          required: true
+        conclusion:
+          type: string
+          required: true
+        url:
+          type: string
+          required: false
+    github.ci.completed:
+      description: A GitHub Actions workflow run succeeded
+      fields:
+        repo:
+          type: string
+          required: true
+        workflow:
+          type: string
+          required: true
+        branch:
+          type: string
+          required: true
+        conclusion:
+          type: string
+          required: true
+        url:
+          type: string
+          required: false
+  rules:
+    - name: github-poll-pr
+      when: 'payload.type == "PullRequestEvent" && payload.payload.action in ["opened", "synchronize", "reopened", "closed"]'
+      extract:
+        eventType: '"github.pr." + payload.payload.action'
+        externalId: 'str(payload.id)'
+        actor: 'payload.actor.login ?? "github"'
+        title: '`PR #{{ payload.payload.number }}: {{ payload.payload.pull_request.title ?? "Pull request" }}`'
+        summary: 'payload.payload.pull_request.body ?? ""'
+        tags: '["github", "pr", payload.payload.action]'
+        metadata:
+          repo: 'payload.repo.name ?? ""'
+          url: 'payload.payload.pull_request.html_url ?? ""'
+    - name: github-poll-issue-comment
+      when: 'payload.type == "IssueCommentEvent" && payload.payload.action == "created"'
+      extract:
+        eventType: '"github.comment.created"'
+        externalId: 'str(payload.id)'
+        actor: 'payload.actor.login ?? "github"'
+        title: '`Comment on #{{ payload.payload.issue.number }}: {{ payload.payload.issue.title ?? "Issue/PR" }}`'
+        summary: 'payload.payload.comment.body ?? ""'
+        tags: '["github", "comment", "mention"]'
+        metadata:
+          repo: 'payload.repo.name ?? ""'
+          url: 'payload.payload.comment.html_url ?? ""'
+    - name: github-poll-review-comment
+      when: 'payload.type == "PullRequestReviewCommentEvent" && payload.payload.action == "created"'
+      extract:
+        eventType: '"github.review_comment.created"'
+        externalId: 'str(payload.id)'
+        actor: 'payload.actor.login ?? "github"'
+        title: '`Review comment on PR #{{ payload.payload.pull_request.number }} ({{ payload.payload.comment.path ?? "diff" }})`'
+        summary: 'payload.payload.comment.body ?? ""'
+        tags: '["github", "review", "mention"]'
+        metadata:
+          repo: 'payload.repo.name ?? ""'
+          url: 'payload.payload.comment.html_url ?? ""'
+    - name: github-poll-issue
+      when: 'payload.type == "IssuesEvent" && payload.payload.action in ["opened", "reopened", "closed"]'
+      extract:
+        eventType: '"github.issue." + payload.payload.action'
+        externalId: 'str(payload.id)'
+        actor: 'payload.actor.login ?? "github"'
+        title: '`Issue #{{ payload.payload.issue.number }}: {{ payload.payload.issue.title ?? "Issue" }}`'
+        summary: 'payload.payload.issue.body ?? ""'
+        tags: '["github", "issue", payload.payload.action]'
+        metadata:
+          repo: 'payload.repo.name ?? ""'
+          url: 'payload.payload.issue.html_url ?? ""'
+    - name: github-poll-push
+      when: 'payload.type == "PushEvent"'
+      extract:
+        eventType: '"github.push"'
+        externalId: 'str(payload.id)'
+        actor: 'payload.actor.login ?? "github"'
+        title: '`Push to {{ replace(payload.payload.ref ?? "", "refs/heads/", "") }}`'
+        summary: 'payload.payload.commits[0].message ?? ""'
+        tags: '["github", "push"]'
+        metadata:
+          repo: 'payload.repo.name ?? ""'
+          ref: 'payload.payload.ref ?? ""'
+    - name: github-poll-ci-failed
+      when: 'headers["x-biome-poll-endpoint"] == "actions_runs" && payload.status == "completed" && payload.conclusion in ["failure", "timed_out", "action_required"]'
+      extract:
+        eventType: '"github.ci.failed"'
+        externalId: 'str(payload.id) + ":" + payload.conclusion'
+        actor: 'payload.actor.login ?? payload.triggering_actor.login ?? "github-actions"'
+        title: '`CI FAILED: {{ payload.name ?? "Workflow" }} #{{ payload.run_number }} on {{ payload.head_branch ?? "unknown" }}`'
+        summary: '`{{ payload.display_title ?? "" }} ({{ payload.conclusion }})`'
+        tags: '["github", "ci", "failed"]'
+        metadata:
+          repo: 'payload.repository.full_name ?? ""'
+          workflow: 'payload.name ?? "Workflow"'
+          branch: 'payload.head_branch ?? ""'
+          conclusion: 'payload.conclusion'
+          url: 'payload.html_url ?? ""'
+    - name: github-poll-ci-passed
+      when: 'headers["x-biome-poll-endpoint"] == "actions_runs" && payload.status == "completed" && payload.conclusion == "success"'
+      extract:
+        eventType: '"github.ci.completed"'
+        externalId: 'str(payload.id) + ":success"'
+        actor: 'payload.actor.login ?? payload.triggering_actor.login ?? "github-actions"'
+        title: '`CI passed: {{ payload.name ?? "Workflow" }} #{{ payload.run_number }} on {{ payload.head_branch ?? "unknown" }}`'
+        summary: 'payload.display_title ?? ""'
+        tags: '["github", "ci", "passed"]'
+        metadata:
+          repo: 'payload.repository.full_name ?? ""'
+          workflow: 'payload.name ?? "Workflow"'
+          branch: 'payload.head_branch ?? ""'
+          conclusion: 'payload.conclusion'
+          url: 'payload.html_url ?? ""'

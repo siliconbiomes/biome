@@ -1,0 +1,32 @@
+apiVersion: biomes.dev/v1
+kind: Hook
+metadata:
+  slug: pr-agent-brief
+  name: Auto-Brief Agents on High-Signal PRs
+  description: Server-side team hook creating a GCS-backed agent note and notifying a webhook
+spec:
+  on: ["provider"]
+  when: 'event.event_type starts_with "github.pr." || event.event_type starts_with "gitlab.mr."'
+  actions:
+    - type: create_note
+      title: "Review Brief: {{ event.title }}"
+      summary: "Automated brief for {{ event.actor }}"
+      body: |
+        # Automated Agent Review Brief
+        - Source: {{ event.provider_slug }} ({{ event.event_type }})
+        - Author: {{ event.actor }}
+        - Title: {{ event.title }}
+        - Summary: {{ event.summary }}
+      tags: ["auto-brief", "{{ event.provider_slug }}"]
+      metadata:
+        source_event_id: "{{ event.id }}"
+        source_type: "{{ event.event_type }}"
+    - type: webhook
+      url: "https://hooks.example.com/agent-notify"
+      method: POST
+      headers:
+        X-Biome-Team: "{{ event.team_id }}"
+      body:
+        event_id: "{{ event.id }}"
+        title: "{{ event.title }}"
+        actor: "{{ event.actor }}"

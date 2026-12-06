@@ -1,0 +1,367 @@
+name: "Per-Team Model Config, Provider Key Enforcement & Curated PreInvocation Specs"
+description: "Verifies sensible default models for coordinator/scribe/embedding, strict provider API key enforcement on model config & runtime Coordinator, single-provider auto-defaults, and curated PreInvocation filtering out raw Slack/GitHub firehose while delivering Coordinator-routed threads and direct @Biome mentions."
+cases:
+  - name: "Team models enforce provider API keys, adapt sensible defaults to saved keys, and allow per-role provider mixing"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "admin@acme.io"
+          display_name: "Admin"
+        expect_status: 200
+        save:
+          token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          slug: "model-ops"
+          name: "Model Ops"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "settings"
+          - "--team"
+          - "{{ vars.team_id }}"
+        assert:
+          - "body.models.explicit == false"
+          - "body.models.all_keys_ready == false"
+          - 'body.models.coordinator.configured == "default"'
+          - "body.models.coordinator.is_default == true"
+          - 'body.models.scribe.configured == "default"'
+          - 'body.models.embedding.configured == "default"'
+          - 'body.models.coordinator.spec == "gemini/gemini-4-carbon-high"'
+          - 'body.models.scribe.spec == "gemini/gemini-4-argon-high"'
+          - 'body.models.embedding.spec == "gemini/gemini-embedding-2"'
+          - "body.coordinator.spawn_approval_required == true"
+          - "body.scribe.enabled == true"
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/settings"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          coordinator: "anthropic/claude-haiku-5-5"
+        expect_status: 400
+        assert:
+          - 'body.error contains "ANTHROPIC_API_KEY"'
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "secret"
+          - "set"
+          - "GEMINI_API_KEY"
+          - "--team"
+          - "{{ vars.team_id }}"
+          - "--value"
+          - "gem-test-key-123"
+        assert:
+          - 'body.name == "GEMINI_API_KEY"'
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "settings"
+          - "show"
+          - "--team"
+          - "{{ vars.team_id }}"
+        assert:
+          - "body.models.explicit == false"
+          - "body.models.all_keys_ready == true"
+          - 'body.models.coordinator.spec == "gemini/gemini-4-carbon-high"'
+          - 'body.models.scribe.spec == "gemini/gemini-4-argon-high"'
+          - 'body.models.embedding.spec == "gemini/gemini-embedding-2"'
+
+      - step: http
+        method: PUT
+        path: "/api/v1/teams/{{ vars.team_id }}/settings"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          coordinator: "anthropic/claude-haiku-5-5"
+        expect_status: 400
+        assert:
+          - 'body.error contains "ANTHROPIC_API_KEY"'
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "secret"
+          - "set"
+          - "ANTHROPIC_API_KEY"
+          - "--team"
+          - "{{ vars.team_id }}"
+          - "--value"
+          - "sk-ant-test-456"
+        assert:
+          - 'body.name == "ANTHROPIC_API_KEY"'
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "settings"
+          - "set"
+          - "--team"
+          - "{{ vars.team_id }}"
+          - "--coordinator"
+          - "anthropic/claude-haiku-5-5"
+          - "--scribe"
+          - "gemini/gemini-3.5-flash-lite"
+          - "--coordinator-mode"
+          - "always"
+          - "--coordinator-prompt"
+          - "Only route P0 incidents and auth PRs"
+          - "--scribe-note-every"
+          - "4"
+        assert:
+          - "body.models.explicit == true"
+          - "body.models.all_keys_ready == true"
+          - 'body.models.coordinator.configured == "anthropic/claude-haiku-5-5"'
+          - "body.models.coordinator.is_default == false"
+          - 'body.models.coordinator.spec == "anthropic/claude-haiku-5-5"'
+          - "body.models.coordinator.key_present == true"
+          - 'body.models.scribe.spec == "gemini/gemini-3.5-flash-lite"'
+          - 'body.models.embedding.configured == "default"'
+          - "body.models.embedding.is_default == true"
+          - 'body.coordinator.llm_mode == "always"'
+          - 'body.coordinator.system_prompt == "Only route P0 incidents and auth PRs"'
+          - "body.scribe.note_every_n_turns == 4"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "settings"
+          - "set"
+          - "--team"
+          - "{{ vars.team_id }}"
+          - "--coordinator"
+          - "default"
+          - "--scribe"
+          - "anthropic/default"
+        assert:
+          - 'body.models.coordinator.configured == "default"'
+          - "body.models.coordinator.is_default == true"
+          - 'body.models.coordinator.spec == "gemini/gemini-4-carbon-high"'
+          - 'body.models.scribe.configured == "anthropic/default"'
+          - "body.models.scribe.is_default == true"
+          - 'body.models.scribe.spec == "anthropic/claude-haiku-5-5"'
+
+  - name: "Coordinator enforces required model key when require_model_key is enabled"
+    kind: http_scenario
+    server_config:
+      require_model_key: true
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "lead@acme.io"
+          display_name: "Lead"
+        expect_status: 200
+        save:
+          token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          slug: "strict-key-team"
+          name: "Strict Key Team"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/sessions"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          session_key: "sess-strict-1"
+          agent_name: "Claude Code"
+          harness: "claude-code"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/events"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          events:
+            - event_type: "deploy.failed"
+              title: "Production checkout failed"
+              summary: "OOM in checkout-api"
+        expect_status: 201
+
+      - step: drain_pubsub
+        expect_processed: 1
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/coordinator/dispatches"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        assert:
+          - "len(body.dispatches) >= 1"
+          - 'body.dispatches[0].status == "failed"'
+          - 'body.dispatches[0].error contains "GEMINI_API_KEY"'
+
+  - name: "PreInvocation curates updates by default (delivering Coordinator threads and @Biome mentions without raw Slack/GitHub firehose)"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "dev@acme.io"
+          display_name: "Dev"
+        expect_status: 200
+        save:
+          token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          slug: "curated-feed"
+          name: "Curated Feed"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/sessions"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          session_key: "sess-curated-1"
+          agent_name: "Antigravity"
+          harness: "antigravity"
+        expect_status: 201
+        save:
+          session_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/providers"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          enabled: true
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Provider
+            metadata:
+              slug: slack
+              name: Slack
+            spec:
+              source:
+                type: webhook
+              rules:
+                - name: mention
+                  when: 'payload.kind == "mention"'
+                  extract:
+                    eventType: '"slack.mention"'
+                    actor: 'payload.user'
+                    title: '`Mention from {{ payload.user }}`'
+                    summary: 'payload.text'
+                    tags: '["slack", "mention"]'
+                - name: chatter
+                  when: 'payload.kind == "message"'
+                  extract:
+                    eventType: '"slack.message"'
+                    actor: 'payload.user'
+                    title: '`Chat from {{ payload.user }}`'
+                    summary: 'payload.text'
+                    tags: '["slack", "channel"]'
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/slack"
+        body:
+          kind: "message"
+          user: "alice"
+          text: "NOISY_LUNCH_CHATTER anyone want tacos?"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.team_id }}/slack"
+        body:
+          kind: "mention"
+          user: "bob"
+          text: "DIRECT_MENTION_ALERT please check checkout timeout"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/sessions/sess-curated-1/messages"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          title: "Coordinator: Checkout Timeout"
+          message: "COORDINATOR_ROUTED_CONTEXT checkout-api latency spiked"
+        expect_status: 201
+
+      - step: http
+        method: GET
+        path: "/api/v1/sessions/updates?session_key=sess-curated-1&team_ids={{ vars.team_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        assert:
+          - "len(body.inbox_messages) == 1"
+          - 'body.inbox_messages[0].content contains "COORDINATOR_ROUTED_CONTEXT"'
+          - "len(body.team_events) == 1"
+          - 'body.team_events[0].event_type == "slack.mention"'
+          - 'body.team_events[0].summary contains "DIRECT_MENTION_ALERT"'
+
+      - step: http
+        method: GET
+        path: "/api/v1/sessions/updates?session_key=sess-curated-1&team_ids={{ vars.team_id }}&include_raw_events=true"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        expect_status: 200
+        assert:
+          - "len(body.team_events) == 2"

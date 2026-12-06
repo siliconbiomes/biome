@@ -1,0 +1,144 @@
+apiVersion: biomes.dev/v1
+kind: Provider
+metadata:
+  slug: gitlab
+  name: GitLab
+  description: Normalizes GitLab webhooks using YAML + pest DSL with typed event schemas
+spec:
+  source:
+    type: webhook
+    signature:
+      header: x-gitlab-token
+      algorithm: token
+      secretRef: GITLAB_WEBHOOK_SECRET
+  auth:
+    kind: oauth2
+    authorizeUrl: https://gitlab.com/oauth/authorize
+    tokenUrl: https://gitlab.com/oauth/token
+    scopes: ["api"]
+    clientIdSecretRef: GITLAB_OAUTH_CLIENT_ID
+    clientSecretRef: GITLAB_OAUTH_CLIENT_SECRET
+    saveTokenAs: GITLAB_TOKEN
+    tokenField: access_token
+  connect:
+    webhookSecretRef: GITLAB_WEBHOOK_SECRET
+    params:
+      project:
+        required: true
+        description: "Numeric GitLab project ID (e.g. 123456)"
+    token:
+      secretRef: GITLAB_TOKEN
+      envVar: GITLAB_TOKEN
+    register:
+      method: POST
+      url: 'https://gitlab.com/api/v4/projects/{{ params.project }}/hooks'
+      headers:
+        Authorization: 'Bearer {{ auth_token }}'
+      body:
+        url: '{{ webhook_url }}'
+        token: '{{ webhook_secret }}'
+        merge_requests_events: true
+        pipeline_events: true
+        enable_ssl_verification: true
+      remoteIdExpr: 'str(response.id)'
+    manualInstructions: |
+      Open GitLab Project -> Settings -> Webhooks:
+      - URL: {{ webhook_url }}
+      - Secret token: {{ webhook_secret }}
+      - Triggers: Merge request events, Pipeline events
+  pubsub:
+    topic: biome-events
+  events:
+    gitlab.mr.open:
+      description: A GitLab merge request was opened
+      fields:
+        project:
+          type: string
+          required: true
+        source_branch:
+          type: string
+          required: true
+        target_branch:
+          type: string
+          required: true
+    gitlab.mr.update:
+      description: A GitLab merge request was updated
+      fields:
+        project:
+          type: string
+          required: true
+    gitlab.mr.merge:
+      description: A GitLab merge request was merged
+      fields:
+        project:
+          type: string
+          required: true
+        state:
+          type: string
+          required: true
+          enum: ["merged", "opened", "closed"]
+    gitlab.pipeline.failed:
+      description: A GitLab CI pipeline failed
+      fields:
+        project:
+          type: string
+          required: true
+        ref:
+          type: string
+          required: true
+        url:
+          type: string
+          required: false
+    gitlab.pipeline.passed:
+      description: A GitLab CI pipeline succeeded
+      fields:
+        project:
+          type: string
+          required: true
+        ref:
+          type: string
+          required: true
+        url:
+          type: string
+          required: false
+  rules:
+    - name: gitlab-merge-request
+      when: 'headers["x-gitlab-event"] == "Merge Request Hook" && payload.object_attributes.action in ["open", "update", "merge"]'
+      extract:
+        eventType: '"gitlab.mr." + payload.object_attributes.action'
+        externalId: 'str(payload.object_attributes.iid) + ":" + payload.object_attributes.action'
+        actor: 'payload.user.username'
+        title: '`MR !{{ payload.object_attributes.iid }}: {{ payload.object_attributes.title }}`'
+        summary: 'payload.object_attributes.description ?? ""'
+        tags: '["gitlab", "mr", lower(payload.project.name)]'
+        metadata:
+          project: 'payload.project.path_with_namespace'
+          source_branch: 'payload.object_attributes.source_branch'
+          target_branch: 'payload.object_attributes.target_branch'
+          state: 'payload.object_attributes.state'
+    - name: gitlab-pipeline-failed
+      when: 'headers["x-gitlab-event"] == "Pipeline Hook" && payload.object_attributes.status == "failed"'
+      extract:
+        eventType: '"gitlab.pipeline.failed"'
+        externalId: 'str(payload.object_attributes.id) + ":failed"'
+        actor: 'payload.user.username ?? "gitlab-ci"'
+        title: '`Pipeline #{{ payload.object_attributes.id }} FAILED on {{ payload.object_attributes.ref }}`'
+        summary: '`Project {{ payload.project.path_with_namespace }} failed pipeline`'
+        tags: '["gitlab", "ci", "failed"]'
+        metadata:
+          project: 'payload.project.path_with_namespace'
+          ref: 'payload.object_attributes.ref'
+          url: 'payload.object_attributes.url ?? ""'
+    - name: gitlab-pipeline-passed
+      when: 'headers["x-gitlab-event"] == "Pipeline Hook" && payload.object_attributes.status == "success"'
+      extract:
+        eventType: '"gitlab.pipeline.passed"'
+        externalId: 'str(payload.object_attributes.id) + ":success"'
+        actor: 'payload.user.username ?? "gitlab-ci"'
+        title: '`Pipeline #{{ payload.object_attributes.id }} passed on {{ payload.object_attributes.ref }}`'
+        summary: '`Project {{ payload.project.path_with_namespace }} passed pipeline`'
+        tags: '["gitlab", "ci", "passed"]'
+        metadata:
+          project: 'payload.project.path_with_namespace'
+          ref: 'payload.object_attributes.ref'
+          url: 'payload.object_attributes.url ?? ""'

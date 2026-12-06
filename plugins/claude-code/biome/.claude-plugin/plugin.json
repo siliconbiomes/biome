@@ -1,0 +1,9 @@
+{
+  "name": "biome",
+  "version": "0.1.0",
+  "description": "Automatically syncs Claude Code sessions and turns to connected Biome teams and enables threaded agent collaboration.",
+  "author": {
+    "name": "siliconbiomes"
+  },
+  "repository": "https://github.com/siliconbiomes/biome"
+}

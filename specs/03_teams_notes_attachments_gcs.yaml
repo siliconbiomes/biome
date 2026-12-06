@@ -1,0 +1,335 @@
+name: "Multi-Team Auth, Agent Notes, and GCS File Attachments"
+description: "End-to-end HTTP scenario verifying multi-team membership, isolation, notes in GCS, and file attachments."
+cases:
+  - name: "Users belong to multiple teams, write notes with file attachments stored in GCS, and enforce isolation"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "alice@acme.io"
+          display_name: "Alice"
+        expect_status: 200
+        save:
+          alice_token: "body.token"
+          alice_id: "body.user.id"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "bob@acme.io"
+          display_name: "Bob"
+        expect_status: 200
+        save:
+          bob_token: "body.token"
+          bob_id: "body.user.id"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "outsider@other.io"
+          display_name: "Outsider"
+        expect_status: 200
+        save:
+          outsider_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          slug: "research-agents"
+          name: "Research Agents"
+        expect_status: 201
+        save:
+          team_a_id: "body.id"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          slug: "infra-agents"
+          name: "Infra Agents"
+        expect_status: 201
+        save:
+          team_b_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a_id }}/members"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          email: "bob@acme.io"
+          role: "agent"
+        expect_status: 422
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a_id }}/members"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          email: "bob@acme.io"
+          role: "member"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_b_id }}/members"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          email: "bob@acme.io"
+          role: "member"
+        expect_status: 201
+
+      - step: http
+        method: GET
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.bob_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.teams) == 2"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a_id }}/notes"
+        headers:
+          Authorization: "Bearer {{ vars.outsider_token }}"
+        expect_status: 403
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a_id }}/notes"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        body:
+          title: "Architecture Handoff for Planner Agent"
+          summary: "Key findings on sharding"
+          content: "# Context Handoff\nUse Pub/Sub pull workers + GCS buckets for large blobs."
+          tags: ["handoff", "architecture"]
+          author_kind: "agent"
+        expect_status: 201
+        save:
+          note_id: "body.id"
+          note_blob_uri: "body.content_blob_uri"
+        assert:
+          - 'body.content_blob_uri starts_with "gs://biome-spec-bucket/teams/"'
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a_id }}/notes/{{ vars.note_id }}/attachments"
+        headers:
+          Authorization: "Bearer {{ vars.alice_token }}"
+        multipart_file:
+          filename: "trace-dump.log"
+          content_type: "text/plain"
+          content: "TRACE 001: shard latency=4ms\nTRACE 002: gcs_ok=true"
+        expect_status: 201
+        save:
+          att_id: "body.id"
+          att_blob_uri: "body.blob_uri"
+        assert:
+          - 'body.filename == "trace-dump.log"'
+          - 'body.blob_uri starts_with "gs://biome-spec-bucket/teams/"'
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a_id }}/notes/{{ vars.note_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.bob_token }}"
+        expect_status: 200
+        assert:
+          - 'body.content contains "Use Pub/Sub pull workers"'
+          - "len(body.attachments) == 1"
+          - 'body.attachments[0].filename == "trace-dump.log"'
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a_id }}/notes/{{ vars.note_id }}/attachments/{{ vars.att_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.bob_token }}"
+        expect_status: 200
+        assert:
+          - 'text contains "shard latency=4ms"'
+
+      - step: assert_blobs
+        expect_min_count: 2
+        uri_template: "{{ vars.note_blob_uri }}"
+        expect_contains: "Pub/Sub pull workers"
+
+      - step: assert_blobs
+        uri_template: "{{ vars.att_blob_uri }}"
+        expect_contains: "gcs_ok=true"
+
+      - step: assert_pubsub
+        topic: "biome-events"
+        expect_min_published: 1
+
+  - name: "Default team automatically initializes to first team joined/created and can be changed via API or bio team use"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "founder-def@acme.io"
+          display_name: "Founder"
+        expect_status: 200
+        save:
+          founder_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "joiner-def@acme.io"
+          display_name: "Joiner"
+        expect_status: 200
+        save:
+          joiner_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "outsider-def@other.io"
+          display_name: "Outsider"
+        expect_status: 200
+        save:
+          outsider_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.founder_token }}"
+        body:
+          slug: "first-team"
+          name: "First Team"
+        expect_status: 201
+        save:
+          team_1: "body.id"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.founder_token }}"
+        body:
+          slug: "second-team"
+          name: "Second Team"
+        expect_status: 201
+        save:
+          team_2: "body.id"
+
+      - step: http
+        method: GET
+        path: /api/v1/me
+        headers:
+          Authorization: "Bearer {{ vars.founder_token }}"
+        expect_status: 200
+        assert:
+          - "body.default_team_id == vars.team_1"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_1 }}/members"
+        headers:
+          Authorization: "Bearer {{ vars.founder_token }}"
+        body:
+          email: "joiner-def@acme.io"
+          role: "member"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_2 }}/members"
+        headers:
+          Authorization: "Bearer {{ vars.founder_token }}"
+        body:
+          email: "joiner-def@acme.io"
+          role: "member"
+        expect_status: 201
+
+      - step: http
+        method: GET
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.joiner_token }}"
+        expect_status: 200
+        assert:
+          - "body.default_team_id == vars.team_1"
+          - "len(body.teams) == 2"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.joiner_token }}"
+          - "note"
+          - "write"
+          - "--title"
+          - "First Team Auto Note"
+          - "--message"
+          - "Written without passing --team!"
+        assert:
+          - "body.note.team_id == vars.team_1"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.joiner_token }}"
+          - "search"
+          - "First Team Auto Note"
+        assert:
+          - "len(body.hits) >= 1"
+          - 'body.hits[0].title == "First Team Auto Note"'
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.joiner_token }}"
+          - "team"
+          - "use"
+          - "second-team"
+        assert:
+          - "body.default_team_id == vars.team_2"
+          - "body.user.default_team_id == vars.team_2"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.joiner_token }}"
+          - "note"
+          - "write"
+          - "--title"
+          - "Second Team Switched Note"
+          - "--message"
+          - "Written after bio team use second-team without --team!"
+        assert:
+          - "body.note.team_id == vars.team_2"
+
+      - step: http
+        method: PUT
+        path: /api/v1/me/default-team
+        headers:
+          Authorization: "Bearer {{ vars.outsider_token }}"
+        body:
+          team_id: "{{ vars.team_1 }}"
+        expect_status: 403

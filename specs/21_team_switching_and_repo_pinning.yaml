@@ -1,0 +1,377 @@
+name: "Team Switching, Per-Repo Pinning & Multi-Team Opt-In Specs"
+description: "Verifies bio team use switches both CLI default and agent incoming event stream, per-directory workspace & .biome.toml pinning isolates repos to their own team, and bio team connect/disconnect by slug enables/disables multi-team event opt-in."
+cases:
+  - name: "bio team use switches active event stream, bio team pin isolates repos, and bio team connect opts into multiple teams by slug"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "switcher@acme.io"
+          display_name: "Team Switcher"
+        expect_status: 200
+        save:
+          token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          slug: "alpha-team"
+          name: "Alpha Team"
+        expect_status: 201
+        save:
+          alpha_id: "body.id"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          slug: "beta-team"
+          name: "Beta Team"
+        expect_status: 201
+        save:
+          beta_id: "body.id"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "use"
+          - "alpha-team"
+        assert:
+          - "body.default_team_id == vars.alpha_id"
+          - "len(body.connected_teams) == 1"
+          - "body.connected_teams[0] == vars.alpha_id"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        stdin: '{"session_id":"sess-global","cwd":"{{ vars.tmp_dir }}/global-ws"}'
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "session-start"
+          - "--verbose"
+        assert:
+          - "len(body.team_ids) == 1"
+          - "body.team_ids[0] == vars.alpha_id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.alpha_id }}/events"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          events:
+            - event_type: "deploy.started"
+              title: "ALPHA_EVENT_ONE"
+              summary: "Alpha release rolling out"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.beta_id }}/events"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          events:
+            - event_type: "deploy.started"
+              title: "BETA_EVENT_ONE"
+              summary: "Beta release rolling out"
+        expect_status: 201
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        stdin: '{"session_id":"sess-global","cwd":"{{ vars.tmp_dir }}/global-ws"}'
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "pre-invocation"
+          - "--verbose"
+        assert:
+          - "len(body.team_events) >= 1"
+          - 'body.hook_output.hookSpecificOutput.additionalContext contains "ALPHA_EVENT_ONE"'
+          - '!(body.hook_output.hookSpecificOutput.additionalContext contains "BETA_EVENT_ONE")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "use"
+          - "beta-team"
+        assert:
+          - "body.default_team_id == vars.beta_id"
+          - "len(body.connected_teams) == 1"
+          - "body.connected_teams[0] == vars.beta_id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.alpha_id }}/events"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          events:
+            - event_type: "deploy.started"
+              title: "ALPHA_EVENT_TWO"
+              summary: "Alpha second deploy"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.beta_id }}/events"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          events:
+            - event_type: "deploy.started"
+              title: "BETA_EVENT_TWO"
+              summary: "Beta second deploy"
+        expect_status: 201
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        stdin: '{"session_id":"sess-global","cwd":"{{ vars.tmp_dir }}/global-ws"}'
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "pre-invocation"
+          - "--verbose"
+        assert:
+          - "len(body.team_events) >= 1"
+          - 'body.hook_output.hookSpecificOutput.additionalContext contains "BETA_EVENT_TWO"'
+          - '!(body.hook_output.hookSpecificOutput.additionalContext contains "ALPHA_EVENT_TWO")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        temp_files:
+          repo_a_marker:
+            filename: "repo-alpha/README.md"
+            content: "repo alpha"
+          repo_file_marker:
+            filename: "repo-file/sub/dir/README.md"
+            content: "nested repo"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "pin"
+          - "alpha-team"
+          - "--dir"
+          - "{{ vars.tmp_dir }}/repo-alpha"
+        assert:
+          - "body.pinned == true"
+          - "body.team_id == vars.alpha_id"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "pin"
+          - "alpha-team"
+          - "--dir"
+          - "{{ vars.tmp_dir }}/repo-file"
+          - "--file"
+        assert:
+          - "body.pinned == true"
+          - "body.team_id == vars.alpha_id"
+          - "body.repo_file != null"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "current"
+          - "--dir"
+          - "{{ vars.tmp_dir }}/repo-alpha"
+        assert:
+          - "body.active_team_id == vars.alpha_id"
+          - 'body.source == "workspace_pin"'
+          - "len(body.event_teams) == 1"
+          - "body.event_teams[0] == vars.alpha_id"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "current"
+          - "--dir"
+          - "{{ vars.tmp_dir }}/repo-file/sub/dir"
+        assert:
+          - "body.active_team_id == vars.alpha_id"
+          - 'body.source == "repo_file"'
+          - "len(body.event_teams) == 1"
+          - "body.event_teams[0] == vars.alpha_id"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        stdin: '{"session_id":"sess-pinned","cwd":"{{ vars.tmp_dir }}/repo-alpha"}'
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "pre-invocation"
+          - "--verbose"
+        assert:
+          - "len(body.team_events) >= 1"
+          - 'body.hook_output.hookSpecificOutput.additionalContext contains "ALPHA_EVENT_TWO"'
+          - '!(body.hook_output.hookSpecificOutput.additionalContext contains "BETA_EVENT_TWO")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "connect"
+          - "alpha-team"
+        assert:
+          - "len(body.connected_teams) == 2"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.alpha_id }}/events"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          events:
+            - event_type: "deploy.started"
+              title: "ALPHA_EVENT_MULTI"
+              summary: "Alpha multi-team event"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.beta_id }}/events"
+        headers:
+          Authorization: "Bearer {{ vars.token }}"
+        body:
+          events:
+            - event_type: "deploy.started"
+              title: "BETA_EVENT_MULTI"
+              summary: "Beta multi-team event"
+        expect_status: 201
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        stdin: '{"session_id":"sess-global","cwd":"{{ vars.tmp_dir }}/global-ws"}'
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "pre-invocation"
+          - "--verbose"
+        assert:
+          - "len(body.team_events) >= 1"
+          - 'body.hook_output.hookSpecificOutput.additionalContext contains "ALPHA_EVENT_MULTI"'
+          - 'body.hook_output.hookSpecificOutput.additionalContext contains "BETA_EVENT_MULTI"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "disconnect"
+          - "alpha-team"
+        assert:
+          - "len(body.connected_teams) == 1"
+          - "body.connected_teams[0] == vars.beta_id"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "unpin"
+          - "--dir"
+          - "{{ vars.tmp_dir }}/repo-alpha"
+        assert:
+          - "body.unpinned == true"
+          - "body.removed_workspace_pin == true"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/switcher-config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token }}"
+          - "team"
+          - "unpin"
+          - "--dir"
+          - "{{ vars.tmp_dir }}/repo-file"
+        assert:
+          - "body.unpinned == true"
+          - "body.removed_repo_file == true"

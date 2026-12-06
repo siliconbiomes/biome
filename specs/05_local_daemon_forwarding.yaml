@@ -1,0 +1,109 @@
+name: "Local Rust Daemon Event Forwarding Specs"
+description: "Runs the real Rust daemon over a Unix socket, forwards events using an API token, and verifies server-side hook execution."
+cases:
+  - name: "Local daemon forwards machine events to server, stores blobs in GCS, publishes to Pub/Sub, and fires team hook"
+    kind: daemon_scenario
+    setup_steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "dev@acme.io"
+          display_name: "Local Dev"
+        expect_status: 200
+        save:
+          jwt: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/tokens
+        headers:
+          Authorization: "Bearer {{ vars.jwt }}"
+        body:
+          name: "laptop-daemon"
+        expect_status: 201
+        save:
+          api_token: "body.token"
+        assert:
+          - 'body.token starts_with "bio_"'
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.jwt }}"
+        body:
+          slug: "daemon-team"
+          name: "Daemon Team"
+        expect_status: 201
+        save:
+          team_id: "body.id"
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_id }}/hooks"
+        headers:
+          Authorization: "Bearer {{ vars.jwt }}"
+        body:
+          enabled: true
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: Hook
+            metadata:
+              slug: daemon-deploy-hook
+              name: Notify on Local Agent Task Finish
+            spec:
+              on: ["daemon"]
+              when: 'event.event_type == "agent.task.completed"'
+              actions:
+                - type: webhook
+                  url: "{{ vars.mock_webhook_url }}"
+                  method: POST
+                  body:
+                    title: "{{ event.title }}"
+                    source: "{{ event.source_kind }}"
+                    task: "{{ payload.task_id }}"
+        expect_status: 201
+
+    team_id_var: "team_id"
+    token_var: "api_token"
+    daemon_events:
+      - event_type: "agent.task.completed"
+        title: "Indexed 42 files on workstation"
+        summary: "Local code graph refreshed"
+        tags: ["daemon", "index"]
+        payload:
+          task_id: "task-900"
+          files_indexed: 42
+        metadata:
+          host: "dev-laptop"
+      - event_type: "local.git.commit"
+        title: "Committed feat/daemon"
+        summary: "Added Unix socket forwarder"
+        tags: ["git"]
+        payload:
+          sha: "abc1234"
+        metadata: {}
+
+    verify_steps:
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_id }}/events"
+        headers:
+          Authorization: "Bearer {{ vars.jwt }}"
+        expect_status: 200
+        assert:
+          - "len(body.events) == 2"
+
+      - step: drain_pubsub
+        expect_processed: 2
+
+      - step: assert_webhooks
+        expect_count: 1
+        assert:
+          - 'webhooks[0].body.title == "Indexed 42 files on workstation"'
+          - 'webhooks[0].body.source == "daemon"'
+          - 'webhooks[0].body.task == "task-900"'
+
+      - step: assert_blobs
+        expect_min_count: 2

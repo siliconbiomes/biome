@@ -1,0 +1,27 @@
+[package]
+name = "biome-storage"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+
+[build-dependencies]
+enforcer.workspace = true
+
+[features]
+default = []
+embedded-bge = []
+
+[dependencies]
+biome-core.workspace = true
+tokio.workspace = true
+sqlx.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+candle-core.workspace = true
+candle-nn.workspace = true
+tokenizers.workspace = true

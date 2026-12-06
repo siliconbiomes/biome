@@ -1,0 +1,13 @@
+apiVersion: biomes.dev/v1
+kind: TeamModels
+spec:
+  coordinator: qwen3:8b
+  scribe: qwen3:8b
+  embedding: nomic-embed-text
+  providers:
+    ollama:
+      baseUrl: http://127.0.0.1:11434/v1
+      api: openai-completions
+      models:
+        - qwen3:8b
+        - nomic-embed-text

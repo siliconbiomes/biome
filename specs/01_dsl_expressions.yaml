@@ -1,0 +1,68 @@
+name: "Pest Expression & Template DSL Specs"
+description: "Validates operators, path traversal, builtins, regex, backtick templates, and syntax errors."
+cases:
+  - name: "Arithmetic and operator precedence"
+    kind: dsl_eval
+    expr: "2 + 3 * 4 - 1"
+    context: {}
+    expect: 13
+
+  - name: "Nested path access with array indexing and header case-insensitive lookup"
+    kind: dsl_eval
+    expr: 'headers["X-GitHub-Event"] == "push" && payload.commits[0].author.name == "alice"'
+    context:
+      headers:
+        x-github-event: "push"
+      payload:
+        commits:
+          - author:
+              name: "alice"
+    expect: true
+
+  - name: "Null coalescing operator"
+    kind: dsl_eval
+    expr: 'payload.missing ?? payload.fallback ?? "default"'
+    context:
+      payload:
+        fallback: "found-it"
+    expect: "found-it"
+
+  - name: "Regex match, membership, and string predicates"
+    kind: dsl_eval
+    expr: 'branch =~ "^release/[0-9]+\\.[0-9]+$" && env in ["staging", "prod"] && tag starts_with "v"'
+    context:
+      branch: "release/2.4"
+      env: "prod"
+      tag: "v2.4.0"
+    expect: true
+
+  - name: "Builtin functions: lower, upper, replace, len, join"
+    kind: dsl_eval
+    expr: 'upper(replace(branch, "refs/heads/", "")) + ":" + str(len(tags)) + ":" + join(tags, ",")'
+    context:
+      branch: "refs/heads/main"
+      tags: ["rust", "gcp"]
+    expect: "MAIN:2:rust,gcp"
+
+  - name: "Backtick interpolated template inside expression"
+    kind: dsl_eval
+    expr: '`PR #{{ number }} by {{ lower(author) }}`'
+    context:
+      number: 42
+      author: "AliceDev"
+    expect: "PR #42 by alicedev"
+
+  - name: "Template rendering with nested expressions"
+    kind: template_render
+    template: "Team {{ team.slug }} received {{ len(items) }} event(s) from {{ actor ?? 'unknown' }}"
+    context:
+      team:
+        slug: "platform-ai"
+      items: [1, 2, 3]
+    expect: "Team platform-ai received 3 event(s) from unknown"
+
+  - name: "Invalid pest expression is rejected deterministically"
+    kind: dsl_eval
+    expr: "payload.action == &&"
+    context: {}
+    expect_error: "parse error"

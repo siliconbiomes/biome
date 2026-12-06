@@ -1,0 +1,38 @@
+[package]
+name = "biome-cli"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+
+[[bin]]
+name = "bio"
+path = "src/main.rs"
+
+[build-dependencies]
+enforcer.workspace = true
+
+[features]
+default = []
+embedded-bge = ["biome-server/embedded-bge"]
+
+[dependencies]
+biome-core.workspace = true
+biome-dsl.workspace = true
+biome-server.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+crossterm.workspace = true
+sha2.workspace = true
+base64.workspace = true
+rand.workspace = true
+url.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

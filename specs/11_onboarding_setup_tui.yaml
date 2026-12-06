@@ -1,0 +1,247 @@
+name: "Onboarding Setup Script, Ratatui TUI Checkboxes & Default GitHub Provider Specs"
+description: "Verifies the Ratatui TUI screens (team creation, default GitHub provider checkbox, agent plugin checkboxes with detection) and end-to-end onboarding execution."
+cases:
+  - name: "Ratatui TUI renders clean Sign-In step with Browser Google Sign-In as default"
+    kind: setup_tui_check
+    step: "auth"
+    expect_contains:
+      - "1. Sign In"
+      - "Sign in with Google in your browser (Recommended)"
+      - "Paste an API token / Bearer token"
+      - "Setup will continue automatically"
+
+  - name: "Ratatui TUI renders Team Creation step making the user owner"
+    kind: setup_tui_check
+    step: "team"
+    expect_contains:
+      - "Biome Setup"
+      - "Select or Create Team"
+      - "Create a new team (makes you owner)"
+      - "Team Name: Acme"
+      - "(slug: acme)"
+    expect_not_contains:
+      - "Engineering"
+      - "New Team Slug:"
+
+  - name: "Ratatui TUI renders Default GitHub, GitLab, and Slack Provider checkboxes"
+    kind: setup_tui_check
+    step: "providers"
+    expect_contains:
+      - "Default Event Stream Providers"
+      - "[x] GitHub (PR & push webhooks)"
+      - "[ ] GitLab (MR & pipeline webhooks)"
+      - "[ ] Slack (Events API channel messages & mentions)"
+
+  - name: "Ratatui TUI renders Agent Plugin checkboxes with auto-detection"
+    kind: setup_tui_check
+    step: "agents"
+    simulate_antigravity_installed: true
+    simulate_claude_installed: false
+    expect_contains:
+      - "Install Agent Plugins"
+      - "[x] Antigravity Plugin (detected"
+      - "[ ] Claude Code Plugin"
+
+  - name: "Server serves curl-pipeable /setup.sh with auto-detected server URL and /dev/tty TUI handoff"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: GET
+        path: /setup.sh
+        headers:
+          Host: "biome.acme.io"
+          X-Forwarded-Proto: "https"
+        expect_status: 200
+        assert:
+          - 'text starts_with "#!/bin/sh"'
+          - 'text contains "https://biome.acme.io"'
+          - '!(text contains "if [ \"$BIOME_SERVER_URL\" = \"https://biome.acme.io\" ]")'
+          - 'text contains "/dev/tty"'
+          - 'text contains "setup \"$@\""'
+
+      - step: http
+        method: GET
+        path: /install.sh
+        expect_status: 200
+        assert:
+          - 'text starts_with "#!/bin/sh"'
+          - 'text contains "__BIOME_SERVER_URL__"'
+          - 'text contains "setup \"$@\""'
+
+  - name: "Onboarding creates a team as owner when none exists, installs default GitHub provider, installs selected agent plugins, and reuses existing team on re-run"
+    kind: http_scenario
+    steps:
+      - step: cli
+        temp_files:
+          marker_agy:
+            filename: ".gemini/placeholder"
+            content: "ok"
+          marker_cc:
+            filename: ".claude/placeholder"
+            content: "ok"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "setup"
+          - "--non-interactive"
+          - "--dev-email"
+          - "founder@acme.io"
+          - "--team-slug"
+          - "acme-core"
+          - "--team-name"
+          - "Acme Core"
+          - "--plugin"
+          - "antigravity"
+          - "--plugin"
+          - "claude-code"
+          - "--plugin-root"
+          - "{{ vars.tmp_dir }}/plugins"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/config.toml"
+        save:
+          setup_team_id: "body.team.id"
+        assert:
+          - "body.team_created == true"
+          - 'body.team_role == "owner"'
+          - 'body.team.slug == "acme-core"'
+          - '"github" in body.installed_providers'
+          - "len(body.installed_plugins) == 2"
+          - 'body.installed_plugins[0].harness == "antigravity"'
+          - 'body.installed_plugins[1].harness == "claude-code"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/config.toml"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "secret"
+          - "set"
+          - "GITHUB_WEBHOOK_SECRET"
+          - "--value"
+          - "github-test-secret"
+          - "--team"
+          - "{{ vars.setup_team_id }}"
+
+      - step: http
+        method: POST
+        path: "/api/v1/ingest/webhook/{{ vars.setup_team_id }}/github"
+        headers:
+          x-github-event: "pull_request"
+        hmac_sha256:
+          header: "x-hub-signature-256"
+          prefix: "sha256="
+          secret: "github-test-secret"
+        body:
+          action: "opened"
+          number: 1
+          repository:
+            name: "biome"
+            full_name: "siliconbiomes/biome"
+          pull_request:
+            id: 4242
+            title: "Verify default GitHub provider installed by onboarding"
+            body: "Onboarded cleanly!"
+            html_url: "https://github.com/siliconbiomes/biome/pull/1"
+            merged: false
+            user:
+              login: "founder"
+            head:
+              ref: "feat/setup"
+            base:
+              ref: "main"
+        expect_status: 201
+        assert:
+          - "body.matched == true"
+          - 'body.event.event_type == "github.pr.opened"'
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "setup"
+          - "--non-interactive"
+          - "--dev-email"
+          - "founder@acme.io"
+          - "--plugin"
+          - "none"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/config.toml"
+        assert:
+          - "body.team_created == false"
+          - 'body.team_role == "owner"'
+          - "body.team.id == vars.setup_team_id"
+
+  - name: "CLI browser auth session flow supports start, pending poll, completion with persistent ctx token, one-time consumption, and auth info"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: GET
+        path: /auth/info
+        expect_status: 200
+        assert:
+          - "body.dev_auth_enabled == true"
+
+      - step: http
+        method: POST
+        path: /auth/cli/start
+        headers:
+          Host: "biome.acme.io"
+          X-Forwarded-Proto: "https"
+        expect_status: 201
+        save:
+          cli_session_id: "body.session_id"
+          cli_poll_token: "body.poll_token"
+        assert:
+          - 'body.login_url contains "https://biome.acme.io/auth/google/login?cli_session="'
+          - "body.expires_in_seconds >= 300"
+
+      - step: http
+        method: GET
+        path: "/auth/cli/poll/{{ vars.cli_session_id }}?poll_token={{ vars.cli_poll_token }}"
+        expect_status: 200
+        assert:
+          - 'body.status == "pending"'
+
+      - step: http
+        method: GET
+        path: "/auth/cli/poll/{{ vars.cli_session_id }}?poll_token=invalid-secret"
+        expect_status: 404
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "browser-user@acme.io"
+          display_name: "Browser User"
+          cli_session: "{{ vars.cli_session_id }}"
+        expect_status: 200
+        assert:
+          - 'body.token starts_with "bio_"'
+
+      - step: http
+        method: GET
+        path: "/auth/cli/poll/{{ vars.cli_session_id }}?poll_token={{ vars.cli_poll_token }}"
+        expect_status: 200
+        save:
+          polled_token: "body.token"
+        assert:
+          - 'body.status == "completed"'
+          - 'body.token starts_with "bio_"'
+          - 'body.user.email == "browser-user@acme.io"'
+
+      - step: http
+        method: GET
+        path: "/auth/cli/poll/{{ vars.cli_session_id }}?poll_token={{ vars.cli_poll_token }}"
+        expect_status: 200
+        assert:
+          - 'body.status == "expired"'
+
+      - step: http
+        method: GET
+        path: /api/v1/me
+        headers:
+          Authorization: "Bearer {{ vars.polled_token }}"
+        expect_status: 200
+        assert:
+          - 'body.email == "browser-user@acme.io"'

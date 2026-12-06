@@ -1,0 +1,164 @@
+name: "Agent CLI Notes + Attachments & Team-Prefix GCS Bucket Isolation Specs"
+description: "Verifies strict team-prefix isolation at the blob store layer and runs the compiled `bio` CLI binary to write notes with attachments and search team context."
+cases:
+  - name: "Blob store allows writing and reading within the team's own GCS prefix"
+    kind: team_bucket_isolation_check
+    rel_path: "notes/agent-note/attachments/report.csv"
+    expect_reject: false
+
+  - name: "Blob store rejects path traversal escaping team prefix"
+    kind: team_bucket_isolation_check
+    rel_path: "../other-team/notes/secret.md"
+    expect_reject: true
+    expect_error_contains: "invalid team blob relative path"
+
+  - name: "Blob store rejects cross-team reads even when URI is known"
+    kind: team_bucket_isolation_check
+    rel_path: "notes/private/attachments/keys.txt"
+    cross_team_read: true
+    expect_reject: true
+    expect_error_contains: "outside isolated team prefix"
+
+  - name: "Blob store rejects URIs pointing to another bucket"
+    kind: team_bucket_isolation_check
+    override_uri: "gs://other-bucket/teams/00000000-0000-0000-0000-000000000000/notes/a.md"
+    expect_reject: true
+    expect_error_contains: "does not match expected bucket"
+
+  - name: "Agent uses `bio` CLI to write a note with title, message, and multiple file attachments isolated to its team prefix, then searches via CLI"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "agent-alpha@acme.io"
+          display_name: "Agent Alpha"
+        expect_status: 200
+        save:
+          token_a: "body.token"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "agent-beta@acme.io"
+          display_name: "Agent Beta"
+        expect_status: 200
+        save:
+          token_b: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token_a }}"
+        body:
+          slug: "cli-alpha"
+          name: "CLI Alpha Team"
+        expect_status: 201
+        save:
+          team_a: "body.id"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.token_b }}"
+        body:
+          slug: "cli-beta"
+          name: "CLI Beta Team"
+        expect_status: 201
+        save:
+          team_b: "body.id"
+
+      - step: cli
+        temp_files:
+          bench:
+            filename: "latency-benchmark.csv"
+            content: "endpoint,p99_ms\nsearch,12\ningest,5\n"
+          spec:
+            filename: "rollout-checklist.txt"
+            content: "verify canary error budget before 100pct traffic shift"
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token_a }}"
+          - "note"
+          - "write"
+          - "--team"
+          - "{{ vars.team_a }}"
+          - "--title"
+          - "Canary Rollout Telemetry Report"
+          - "--message"
+          - "Canary latency looks solid across search and ingest endpoints."
+          - "--attach"
+          - "{{ vars.file_bench }}"
+          - "--attach"
+          - "{{ vars.file_spec }}"
+          - "--tag"
+          - "canary"
+          - "--tag"
+          - "telemetry"
+        save:
+          cli_note_id: "body.note.id"
+          cli_note_blob: "body.note.content_blob_uri"
+          att0_id: "body.attachments[0].id"
+          att0_blob: "body.attachments[0].blob_uri"
+          att1_blob: "body.attachments[1].blob_uri"
+        assert:
+          - 'body.note.title == "Canary Rollout Telemetry Report"'
+          - 'body.note.content_blob_uri starts_with ("gs://biome-spec-bucket/teams/" + vars.team_a + "/")'
+          - "len(body.attachments) == 2"
+          - 'body.attachments[0].blob_uri starts_with ("gs://biome-spec-bucket/teams/" + vars.team_a + "/notes/")'
+          - 'body.attachments[1].blob_uri starts_with ("gs://biome-spec-bucket/teams/" + vars.team_a + "/notes/")'
+
+      - step: assert_blobs
+        uri_template: "{{ vars.att0_blob }}"
+        expect_contains: "endpoint,p99_ms"
+
+      - step: assert_blobs
+        uri_template: "{{ vars.att1_blob }}"
+        expect_contains: "canary error budget"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.team_a }}/notes/{{ vars.cli_note_id }}/attachments/{{ vars.att0_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.token_b }}"
+        expect_status: 403
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token_a }}"
+          - "search"
+          - "--team"
+          - "{{ vars.team_a }}"
+          - "--query"
+          - "canary rollout telemetry latency"
+        assert:
+          - "len(body.hits) >= 1"
+          - 'body.hits[0].item_kind == "note"'
+          - 'body.hits[0].item_id == vars.cli_note_id'
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.token_a }}"
+          - "search"
+          - "--team"
+          - "{{ vars.team_a }}"
+          - "--query"
+          - "error budget traffic shift"
+          - "--provider"
+          - "notes"
+        assert:
+          - "len(body.hits) >= 1"
+          - 'body.hits[0].provider_slug == "notes"'
+          - 'body.hits[0].item_id == vars.cli_note_id'
