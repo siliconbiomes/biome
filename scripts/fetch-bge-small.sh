@@ -40,7 +40,7 @@ fetch_checked() {
     echo "Error: SHA-256 mismatch for $OUT" >&2
     return 1
   fi
-  chmod 0644 -- "$TMP"
+  chmod 0644 "$TMP"
   mv -- "$TMP" "$OUT"
 }
 

@@ -5,6 +5,7 @@ DEFAULT_SERVER_URL='__BIOME_SERVER_URL__'
 BIOME_SERVER_URL="${BIOME_SERVER_URL:-$DEFAULT_SERVER_URL}"
 BIOME_RELEASE_BASE_URL="${BIOME_RELEASE_BASE_URL:-https://github.com/siliconbiomes/biome/releases/latest/download}"
 INSTALL_DIR="${BIOME_INSTALL_DIR:-$HOME/.local/bin}"
+case "$INSTALL_DIR" in -*) INSTALL_DIR="./$INSTALL_DIR" ;; esac
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$TMP_DIR"' EXIT INT TERM
 
@@ -91,7 +92,7 @@ install_bio_bin() {
       if verify_checksum_if_available "$TMP_BIN" "$RELEASE_BASE" "$ASSET_NAME"; then
         STAGED_BIN="${INSTALL_DIR}/.bio.tmp.$$"
         cp -- "$TMP_BIN" "$STAGED_BIN"
-        chmod 0755 -- "$STAGED_BIN"
+        chmod 0755 "$STAGED_BIN"
         mv -f -- "$STAGED_BIN" "$INSTALL_DIR/bio"
         rm -f -- "$TMP_BIN"
         BIO_BIN="$INSTALL_DIR/bio"
@@ -110,7 +111,7 @@ install_bio_bin() {
     fi
     STAGED_LOCAL="${INSTALL_DIR}/.bio.local.$$"
     cp -- "./target/release/bio" "$STAGED_LOCAL"
-    chmod 0755 -- "$STAGED_LOCAL"
+    chmod 0755 "$STAGED_LOCAL"
     mv -f -- "$STAGED_LOCAL" "$INSTALL_DIR/bio"
     BIO_BIN="$INSTALL_DIR/bio"
     return 0
