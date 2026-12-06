@@ -15,7 +15,9 @@
 curl -fsSL https://biomes.dev/install.sh | sh
 ```
 
-![Biome — The context plane for agents](assets/context-plane.svg)
+<p align="center">
+  <img src="assets/context-plane.svg" alt="Biome — The context plane for agents" width="100%" />
+</p>
 
 ---
 

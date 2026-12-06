@@ -166,7 +166,7 @@ jobs:
 
   publish:
     needs: [plan, build]
-    if: needs.plan.outputs.should_release == 'true'
+    if: always() && needs.plan.outputs.should_release == 'true' && needs.plan.result == 'success' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
