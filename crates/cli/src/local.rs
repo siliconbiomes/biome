@@ -71,7 +71,7 @@ fn ensure_data_dir(data_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_private_file(path: &Path, content: &str) -> std::io::Result<()> {
+pub(crate) fn write_private_file(path: &Path, content: &str) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), uuid::Uuid::new_v4()));
     let mut opts = OpenOptions::new();
@@ -119,7 +119,7 @@ pub async fn run_local_server_foreground(port: u16, data_dir: PathBuf) -> Result
     res
 }
 
-fn resolve_bio_binary() -> Result<PathBuf> {
+pub(crate) fn resolve_bio_binary() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("failed locating current executable")?;
     if exe.file_stem().and_then(|s| s.to_str()) == Some("bio") { return Ok(exe); }
     if let Some(dir) = exe.parent() {

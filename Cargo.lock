@@ -216,7 +216,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "biome-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "biome-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "enforcer",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "biome-dsl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "enforcer",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "biome-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "biome-spec-runner"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -329,7 +329,7 @@ dependencies = [
 
 [[package]]
 name = "biome-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "biome-core",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "enforcer"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "enum-as-inner"

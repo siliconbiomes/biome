@@ -3,8 +3,8 @@ use clap::{Parser, Subcommand};
 use biome_cli::api::{check_resp, check_resp_ctx, print_json, Api};
 use biome_cli::config::{normalize_server_url, normalize_user_server_input, CliConfig};
 use biome_cli::daemon::{
-    default_daemon_socket_path, default_daemon_spool_path, run_daemon_foreground, send_command,
-    DaemonCommand, DaemonConfig,
+    default_daemon_socket_path, default_daemon_spool_path, ensure_daemon_running,
+    run_daemon_foreground, send_command, DaemonCommand, DaemonConfig, DaemonSpawnOptions,
 };
 use biome_cli::harness::{
     default_watcher_state_path, inspect_harnesses, load_harnesses, send_presence_heartbeat,
@@ -76,6 +76,7 @@ enum Commands {
     Message { #[command(subcommand)] action: MessageCommands },
     Setup {
         #[arg(long, default_value_t = false)] local: bool,
+        #[arg(long, default_value_t = false)] custom: bool,
         #[arg(long, default_value_t = DEFAULT_LOCAL_PORT)] local_port: u16,
         #[arg(long)] local_data_dir: Option<PathBuf>,
         #[arg(long)] dev_email: Option<String>,
@@ -96,6 +97,7 @@ enum Commands {
         #[arg(long)] plugin_root: Option<PathBuf>,
         #[arg(long)] config_path: Option<PathBuf>,
         #[arg(long)] home_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = false)] no_daemon: bool,
         #[arg(long, default_value_t = false)] non_interactive: bool,
     },
     Config { #[command(subcommand)] action: Option<ConfigCommands> },
@@ -393,6 +395,7 @@ enum DaemonCommands {
         #[arg(long)] watch_state: Option<PathBuf>,
         #[arg(long, default_value_t = 2000)] watch_ms: u64,
         #[arg(long)] home_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = false)] foreground: bool,
     },
     Emit {
         #[arg(long)] socket: Option<PathBuf>,
@@ -1146,22 +1149,43 @@ async fn main() -> Result<()> {
         Commands::Daemon { action } => match action {
             DaemonCommands::Start {
                 team, socket, spool, flush_ms, max_batch, no_watch_harnesses,
-                harness_dir, no_builtin_harnesses, watch_state, watch_ms, home_dir,
+                harness_dir, no_builtin_harnesses, watch_state, watch_ms, home_dir, foreground,
             } => {
-                let api = make_api(&cfg, &http, &server, cli.token)?;
-                let team_id = resolve_team(&mut cfg, team, &api).await?;
-                run_daemon_foreground(DaemonConfig {
-                    server_url: server, token: api.token, team_id,
-                    sync_team_ids: if team.is_some() { vec![team_id] } else { Vec::new() },
-                    socket_path: socket.unwrap_or_else(default_daemon_socket_path),
-                    spool_path: spool.unwrap_or_else(default_daemon_spool_path),
-                    flush_interval_ms: flush_ms,
-                    max_batch_size: max_batch, watch_harnesses: !no_watch_harnesses,
-                    harness_dirs: harness_dir, include_builtin_harnesses: !no_builtin_harnesses,
-                    watch_state_path: watch_state.unwrap_or_else(default_watcher_state_path),
-                    watch_interval_ms: watch_ms, home_dir_override: home_dir,
-                    preferred_harness: cfg.preferred_harness.clone(),
-                }).await?;
+                if foreground {
+                    let api = make_api(&cfg, &http, &server, cli.token)?;
+                    let team_id = resolve_team(&mut cfg, team, &api).await?;
+                    run_daemon_foreground(DaemonConfig {
+                        server_url: server, token: api.token, team_id,
+                        sync_team_ids: if team.is_some() { vec![team_id] } else { Vec::new() },
+                        socket_path: socket.unwrap_or_else(default_daemon_socket_path),
+                        spool_path: spool.unwrap_or_else(default_daemon_spool_path),
+                        flush_interval_ms: flush_ms,
+                        max_batch_size: max_batch, watch_harnesses: !no_watch_harnesses,
+                        harness_dirs: harness_dir, include_builtin_harnesses: !no_builtin_harnesses,
+                        watch_state_path: watch_state.unwrap_or_else(default_watcher_state_path),
+                        watch_interval_ms: watch_ms, home_dir_override: home_dir,
+                        preferred_harness: cfg.preferred_harness.clone(),
+                    }).await?;
+                } else {
+                    let info = ensure_daemon_running(DaemonSpawnOptions {
+                        server_url: Some(server),
+                        token: cli.token,
+                        team,
+                        socket,
+                        spool,
+                        flush_ms,
+                        max_batch,
+                        no_watch_harnesses,
+                        harness_dirs: harness_dir,
+                        no_builtin_harnesses,
+                        watch_state,
+                        watch_ms,
+                        home_dir,
+                        config_path_override: None,
+                        restart: false,
+                    }).await?;
+                    print_json(&info)?;
+                }
             }
             DaemonCommands::Emit { socket, event_type, title, summary, tag, payload } => {
                 let socket = socket.unwrap_or_else(default_daemon_socket_path);
@@ -1336,13 +1360,14 @@ async fn main() -> Result<()> {
         }
 
         Commands::Setup {
-            local, local_port, local_data_dir, dev_email, team_slug, team_name, invite,
+            local, custom, local_port, local_data_dir, dev_email, team_slug, team_name, invite,
             model_provider, model_api_key, auto_join_domain, no_github_provider,
             gitlab_provider, slack_provider, github_repo, slack_signing_secret,
-            plugin, preferred_harness, worker_model, plugin_root, config_path, home_dir, non_interactive,
+            plugin, preferred_harness, worker_model, plugin_root, config_path, home_dir, no_daemon, non_interactive,
         } => {
+            let start_daemon = !no_daemon && config_path.is_none();
             let res = run_setup_command(SetupOptions {
-                server_url: cli.server.clone(), local_mode: local, local_port, local_data_dir,
+                server_url: cli.server.clone(), local_mode: local, custom, local_port, local_data_dir,
                 token: cli.token, dev_email, team_slug, team_name, invite_code: invite,
                 model_provider, model_api_key, model_provider_keys: Vec::new(),
                 coordinator_model: None, scribe_model: None, embedding_model: None,
@@ -1351,7 +1376,7 @@ async fn main() -> Result<()> {
                 github_repo, slack_signing_secret, plugins: plugin, preferred_harness, worker_model,
                 notify_channel: None, notify_url: None,
                 plugin_root_override: plugin_root, config_path_override: config_path,
-                home_override: home_dir, non_interactive,
+                home_override: home_dir, start_daemon, non_interactive,
             }).await?;
             if non_interactive { print_json(&res)?; }
         }

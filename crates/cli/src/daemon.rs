@@ -127,6 +127,226 @@ pub fn default_daemon_spool_path() -> PathBuf {
         .join("daemon.spool.jsonl")
 }
 
+pub fn default_daemon_log_path() -> PathBuf {
+    dirs::data_local_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("biome")
+        .join("daemon.log")
+}
+
+pub fn default_daemon_pid_path() -> PathBuf {
+    dirs::data_local_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("biome")
+        .join("daemon.pid")
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DaemonBackgroundInfo {
+    pub socket_path: PathBuf,
+    pub log_path: PathBuf,
+    pub pid_path: PathBuf,
+    pub pid: Option<u32>,
+    pub running: bool,
+    pub already_running: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DaemonSpawnOptions {
+    pub server_url: Option<String>,
+    pub token: Option<String>,
+    pub team: Option<Uuid>,
+    pub socket: Option<PathBuf>,
+    pub spool: Option<PathBuf>,
+    pub flush_ms: u64,
+    pub max_batch: usize,
+    pub no_watch_harnesses: bool,
+    pub harness_dirs: Vec<PathBuf>,
+    pub no_builtin_harnesses: bool,
+    pub watch_state: Option<PathBuf>,
+    pub watch_ms: u64,
+    pub home_dir: Option<PathBuf>,
+    pub config_path_override: Option<PathBuf>,
+    pub restart: bool,
+}
+
+impl Default for DaemonSpawnOptions {
+    fn default() -> Self {
+        Self {
+            server_url: None,
+            token: None,
+            team: None,
+            socket: None,
+            spool: None,
+            flush_ms: 1000,
+            max_batch: 20,
+            no_watch_harnesses: false,
+            harness_dirs: Vec::new(),
+            no_builtin_harnesses: false,
+            watch_state: None,
+            watch_ms: 2000,
+            home_dir: None,
+            config_path_override: None,
+            restart: false,
+        }
+    }
+}
+
+pub async fn ensure_daemon_running(opts: DaemonSpawnOptions) -> Result<DaemonBackgroundInfo> {
+    use std::fs::OpenOptions;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let socket_path = opts.socket.clone().unwrap_or_else(default_daemon_socket_path);
+    let (log_path, pid_path) = if opts.socket.is_some() {
+        (socket_path.with_extension("log"), socket_path.with_extension("pid"))
+    } else {
+        (default_daemon_log_path(), default_daemon_pid_path())
+    };
+
+    if let Ok(ping) = send_command(&socket_path, &DaemonCommand::Ping).await {
+        if ping.ok {
+            if !opts.restart {
+                let pid = crate::local::read_pid_file(&pid_path);
+                return Ok(DaemonBackgroundInfo {
+                    socket_path,
+                    log_path,
+                    pid_path,
+                    pid,
+                    running: true,
+                    already_running: true,
+                });
+            }
+            let _ = send_command(&socket_path, &DaemonCommand::Shutdown).await;
+            let stop_deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < stop_deadline {
+                if send_command(&socket_path, &DaemonCommand::Ping).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+        }
+    }
+
+    ensure_private_parent_dir(&socket_path)?;
+    ensure_private_parent_dir(&log_path)?;
+    ensure_private_parent_dir(&pid_path)?;
+    if let Ok(meta) = std::fs::symlink_metadata(&log_path) {
+        if meta.file_type().is_symlink() {
+            anyhow::bail!("refusing to write daemon log to symlink `{}`", log_path.display());
+        }
+    }
+
+    let mut log_opts = OpenOptions::new();
+    log_opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        log_opts.mode(0o600);
+    }
+    let log_out = log_opts
+        .open(&log_path)
+        .with_context(|| format!("failed opening daemon log `{}`", log_path.display()))?;
+    let log_err = log_out.try_clone()?;
+
+    let bio_bin = crate::local::resolve_bio_binary()?;
+    let mut cmd = Command::new(&bio_bin);
+    if let Some(ref srv) = opts.server_url {
+        if !srv.trim().is_empty() {
+            cmd.args(["--server", srv.trim()]);
+        }
+    }
+    cmd.args(["daemon", "start", "--foreground"]);
+    if let Some(tid) = opts.team {
+        cmd.args(["--team", &tid.to_string()]);
+    }
+    cmd.args(["--socket", &socket_path.to_string_lossy()]);
+    if let Some(ref spool) = opts.spool {
+        cmd.args(["--spool", &spool.to_string_lossy()]);
+    }
+    cmd.args(["--flush-ms", &opts.flush_ms.to_string()]);
+    cmd.args(["--max-batch", &opts.max_batch.to_string()]);
+    if opts.no_watch_harnesses {
+        cmd.arg("--no-watch-harnesses");
+    }
+    for dir in &opts.harness_dirs {
+        cmd.args(["--harness-dir", &dir.to_string_lossy()]);
+    }
+    if opts.no_builtin_harnesses {
+        cmd.arg("--no-builtin-harnesses");
+    }
+    if let Some(ref ws) = opts.watch_state {
+        cmd.args(["--watch-state", &ws.to_string_lossy()]);
+    }
+    cmd.args(["--watch-ms", &opts.watch_ms.to_string()]);
+    if let Some(ref home) = opts.home_dir {
+        cmd.args(["--home-dir", &home.to_string_lossy()]);
+    }
+    if let Some(ref cfg_path) = opts.config_path_override {
+        cmd.env("BIOME_CONFIG_PATH", cfg_path);
+    }
+    if let Some(ref tok) = opts.token {
+        if !tok.trim().is_empty() {
+            cmd.env("BIOME_TOKEN", tok.trim());
+        }
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_out))
+        .stderr(Stdio::from(log_err))
+        .spawn()
+        .with_context(|| format!("failed starting biome daemon via `{}`", bio_bin.display()))?;
+    let pid = child.id();
+    let _ = crate::local::write_private_file(&pid_path, &format!("{}\n", pid));
+
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            let _ = std::fs::remove_file(&pid_path);
+            let log_tail = std::fs::read_to_string(&log_path)
+                .ok()
+                .map(|s| {
+                    let lines: Vec<&str> = s.lines().collect();
+                    lines[lines.len().saturating_sub(15)..].join("\n")
+                })
+                .unwrap_or_default();
+            anyhow::bail!("biome daemon exited early ({}): {}", status, log_tail.trim());
+        }
+        if let Ok(ping) = send_command(&socket_path, &DaemonCommand::Ping).await {
+            if ping.ok && matches!(child.try_wait(), Ok(None)) {
+                return Ok(DaemonBackgroundInfo {
+                    socket_path,
+                    log_path,
+                    pid_path,
+                    pid: Some(pid),
+                    running: true,
+                    already_running: false,
+                });
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&pid_path);
+    let log_tail = std::fs::read_to_string(&log_path)
+        .ok()
+        .map(|s| {
+            let lines: Vec<&str> = s.lines().collect();
+            lines[lines.len().saturating_sub(15)..].join("\n")
+        })
+        .unwrap_or_default();
+    anyhow::bail!(
+        "biome daemon did not become ready at `{}` within 6s (log: {})\n{}",
+        socket_path.display(),
+        log_path.display(),
+        log_tail
+    )
+}
+
 fn ensure_private_parent_dir(path: &Path) -> Result<()> {
     let Some(parent) = path.parent() else { return Ok(()) };
     if parent.as_os_str().is_empty() {
@@ -284,16 +504,27 @@ pub async fn spawn_daemon(cfg: DaemonConfig) -> Result<DaemonHandle> {
 }
 
 pub async fn run_daemon_foreground(cfg: DaemonConfig) -> Result<()> {
+    let default_sock = default_daemon_socket_path();
+    let pid_path = if cfg.socket_path == default_sock {
+        default_daemon_pid_path()
+    } else {
+        cfg.socket_path.with_extension("pid")
+    };
+    let my_pid = std::process::id();
     let mut handle = spawn_daemon(cfg).await?;
-    tokio::select! {
-        res = &mut handle.join => res??,
+    let res = tokio::select! {
+        res = &mut handle.join => res?,
         sig = tokio::signal::ctrl_c() => {
             sig?;
             info!("received Ctrl-C, flushing and stopping daemon...");
             handle.stop().await?;
+            Ok(())
         }
+    };
+    if crate::local::read_pid_file(&pid_path) == Some(my_pid) {
+        let _ = std::fs::remove_file(&pid_path);
     }
-    Ok(())
+    res
 }
 
 async fn run_harness_sync_tick(

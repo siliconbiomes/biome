@@ -107,3 +107,118 @@ cases:
 
       - step: assert_blobs
         expect_min_count: 2
+
+  - name: "CLI bio daemon start runs in background by default, is idempotent, forwards events, and stops cleanly"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "bg-daemon@acme.io"
+          display_name: "BG Daemon User"
+        expect_status: 200
+        save:
+          bg_jwt: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/teams
+        headers:
+          Authorization: "Bearer {{ vars.bg_jwt }}"
+        body:
+          slug: "bg-daemon-team"
+          name: "BG Daemon Team"
+        expect_status: 201
+        save:
+          bg_team_id: "body.id"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.bg_jwt }}"
+          - "daemon"
+          - "start"
+          - "--team"
+          - "{{ vars.bg_team_id }}"
+          - "--socket"
+          - "{{ vars.tmp_dir }}/bg.sock"
+          - "--spool"
+          - "{{ vars.tmp_dir }}/bg.spool.jsonl"
+          - "--no-watch-harnesses"
+        assert:
+          - "body.running == true"
+          - "body.already_running == false"
+          - "body.pid != null"
+
+      - step: cli
+        args:
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--token"
+          - "{{ vars.bg_jwt }}"
+          - "daemon"
+          - "start"
+          - "--team"
+          - "{{ vars.bg_team_id }}"
+          - "--socket"
+          - "{{ vars.tmp_dir }}/bg.sock"
+          - "--spool"
+          - "{{ vars.tmp_dir }}/bg.spool.jsonl"
+          - "--no-watch-harnesses"
+        assert:
+          - "body.running == true"
+          - "body.already_running == true"
+
+      - step: cli
+        args:
+          - "daemon"
+          - "status"
+          - "--socket"
+          - "{{ vars.tmp_dir }}/bg.sock"
+        assert:
+          - "body.ok == true"
+
+      - step: cli
+        args:
+          - "daemon"
+          - "emit"
+          - "--socket"
+          - "{{ vars.tmp_dir }}/bg.sock"
+          - "--type"
+          - "local.bg.test"
+          - "--title"
+          - "Background daemon smoke event"
+        assert:
+          - "body.ok == true"
+
+      - step: cli
+        args:
+          - "daemon"
+          - "flush"
+          - "--socket"
+          - "{{ vars.tmp_dir }}/bg.sock"
+        assert:
+          - "body.ok == true"
+          - "body.forwarded_total >= 1"
+
+      - step: cli
+        args:
+          - "daemon"
+          - "stop"
+          - "--socket"
+          - "{{ vars.tmp_dir }}/bg.sock"
+        assert:
+          - "body.ok == true"
+
+      - step: http
+        method: GET
+        path: "/api/v1/teams/{{ vars.bg_team_id }}/events"
+        headers:
+          Authorization: "Bearer {{ vars.bg_jwt }}"
+        expect_status: 200
+        assert:
+          - "len(body.events) == 1"
+          - 'body.events[0].title == "Background daemon smoke event"'

@@ -1,14 +1,14 @@
 name: "Local Mode Daemon & Clean 2-Option Onboarding Specs"
 description: "Verifies the box-free inline 2-option onboarding screen (Local vs Biome Cloud / Existing server), single-binary `bio setup --local`, and persistent local storage across `bio server stop` / `bio server start` restarts."
 cases:
-  - name: "Inline clack/mise ModeSelect renders Local vs Cloud/Existing without boxes or GCP deploy clutter"
+  - name: "Inline clack/mise ModeSelect renders Quick Start Local, Team/Self-Hosted, and Customize Local without boxes or GCP clutter"
     kind: setup_tui_check
     step: "mode"
     expect_contains:
-      - "● 1. Start locally (no account, solo cross-agent memory)"
-      - "○ 2. Join / create a team on Biome Cloud (or connect to an existing server)"
+      - "● 1. Quick start locally (server, daemon, plugins — ready in seconds)"
+      - "○ 2. Connect to a team or self-hosted server"
+      - "○ 3. Custom setup (models, providers, notifications)"
     expect_not_contains:
-      - "Self-host"
       - "GCP"
       - "┌───"
       - "└───"

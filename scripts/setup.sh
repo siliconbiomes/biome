@@ -122,9 +122,45 @@ install_bio_bin() {
   return 1
 }
 
+ensure_install_dir_on_path() {
+  case ":$PATH:" in
+    *":$INSTALL_DIR:"*) return 0 ;;
+  esac
+  if [ "$INSTALL_DIR" != "$HOME/.local/bin" ]; then
+    echo "Note: add $INSTALL_DIR to your PATH to run 'bio' directly." >&2
+    return 0
+  fi
+  SHELL_NAME="$(basename "${SHELL:-}")"
+  RC_FILE=""
+  PATH_LINE='export PATH="$HOME/.local/bin:$PATH"'
+  case "$SHELL_NAME" in
+    zsh) RC_FILE="$HOME/.zshrc" ;;
+    bash)
+      if [ "$(detect_os)" = "darwin" ] && [ -f "$HOME/.bash_profile" ] && [ ! -f "$HOME/.bashrc" ]; then
+        RC_FILE="$HOME/.bash_profile"
+      else
+        RC_FILE="$HOME/.bashrc"
+      fi
+      ;;
+    fish)
+      RC_FILE="$HOME/.config/fish/config.fish"
+      PATH_LINE='fish_add_path "$HOME/.local/bin"'
+      ;;
+    *) RC_FILE="$HOME/.profile" ;;
+  esac
+  if [ -f "$RC_FILE" ] && grep -F '.local/bin' "$RC_FILE" >/dev/null 2>&1; then
+    return 0
+  fi
+  mkdir -p -- "$(dirname "$RC_FILE")" 2>/dev/null || return 0
+  if printf '\n# Biome CLI\n%s\n' "$PATH_LINE" >> "$RC_FILE" 2>/dev/null; then
+    echo "Added ~/.local/bin to $RC_FILE (open a new shell or run: source $RC_FILE)" >&2
+  fi
+}
+
 if ! BIO_BIN="$(find_bio_bin)"; then
   install_bio_bin
 fi
+ensure_install_dir_on_path
 PATH="$INSTALL_DIR:$PATH"
 export PATH
 

@@ -1,5 +1,6 @@
 use crate::api::{check_resp_ctx, Api};
 use crate::config::{normalize_server_url, normalize_user_server_input, CliConfig};
+use crate::daemon::{ensure_daemon_running, DaemonSpawnOptions};
 use crate::local::{
     default_local_user_email, ensure_local_server_running, local_http_client, local_server_url,
     read_local_login_secret, DEFAULT_LOCAL_PORT,
@@ -191,6 +192,7 @@ fn default_local_port() -> u16 {
 pub struct SetupOptions {
     pub server_url: Option<String>,
     #[serde(default)] pub local_mode: bool,
+    #[serde(default)] pub custom: bool,
     #[serde(default = "default_local_port")] pub local_port: u16,
     #[serde(default)] pub local_data_dir: Option<PathBuf>,
     pub token: Option<String>,
@@ -218,6 +220,7 @@ pub struct SetupOptions {
     pub plugin_root_override: Option<PathBuf>,
     pub config_path_override: Option<PathBuf>,
     pub home_override: Option<PathBuf>,
+    #[serde(default)] pub start_daemon: bool,
     pub non_interactive: bool,
 }
 
@@ -227,6 +230,8 @@ pub struct SetupResult {
     #[serde(default)] pub local_mode: bool,
     #[serde(default)] pub local_data_dir: Option<PathBuf>,
     #[serde(default)] pub local_server_pid: Option<u32>,
+    #[serde(default)] pub daemon_pid: Option<u32>,
+    #[serde(default)] pub daemon_running: bool,
     pub user_email: String,
     pub team: Team,
     pub team_created: bool,
@@ -323,6 +328,7 @@ pub enum AuthMethod {
 pub enum SetupMode {
     Local,
     CloudOrExisting,
+    LocalCustom,
 }
 
 #[derive(Debug, Clone)]
@@ -538,6 +544,69 @@ impl WizardApp {
             self.clear_local_subscription();
             self.model_provider_cursor = LOCAL_SUBSCRIPTION_HARNESSES.len();
         }
+    }
+
+    pub fn apply_local_quick_start_defaults(&mut self) {
+        self.install_github_provider = false;
+        self.install_gitlab_provider = false;
+        self.install_slack_provider = false;
+        self.notify_channel = None;
+        self.notify_url_input.clear();
+        if self.skipped_ai_models_step {
+            return;
+        }
+        let providers = &biome_core::model_defaults_catalog().providers;
+        let has_env_api_key = providers.iter().enumerate().any(|(i, p)| {
+            p.requires_api_key && self.model_provider_connections.get(i).is_some_and(ModelProviderConnection::is_connected)
+        });
+        if has_env_api_key {
+            self.local_use_api_keys = true;
+            return;
+        }
+        self.local_use_api_keys = false;
+        if let Some(best) = self.preferred_cli_harness_for_quick_start() {
+            self.select_local_subscription(best);
+            self.model_role_indices = [0, 0, 0, 0];
+        } else {
+            self.clear_local_subscription();
+            self.skipped_ai_models_step = true;
+        }
+    }
+
+    fn preferred_cli_harness_for_quick_start(&self) -> Option<&'static str> {
+        if let Some(ref pref) = self.preferred_harness {
+            let pref_bin = match pref.as_str() {
+                "antigravity" => "agy",
+                "claude-code" => "claude",
+                other => other,
+            };
+            if let Some(&found) = self.detected_cli_harnesses.iter().find(|&&b| b == pref_bin) {
+                return Some(found);
+            }
+        }
+        self.detected_cli_harnesses.first().copied()
+    }
+
+    pub fn detected_summary_line(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        let detected_agents: Vec<&str> = self.agents.iter().filter(|a| a.detected).map(|a| a.label.as_str()).collect();
+        if !detected_agents.is_empty() {
+            parts.push(format!("Agents: {}", detected_agents.join(", ")));
+        }
+        let providers = &biome_core::model_defaults_catalog().providers;
+        let env_var = providers.iter().enumerate().find_map(|(i, p)| {
+            if !p.requires_api_key { return None; }
+            match self.model_provider_connections.get(i) {
+                Some(ModelProviderConnection::EnvVar(var, _)) => Some(format!("${}", var)),
+                _ => None,
+            }
+        });
+        if let Some(var) = env_var {
+            parts.push(format!("AI: {}", var));
+        } else if let Some(bin) = self.preferred_cli_harness_for_quick_start() {
+            parts.push(format!("AI: {} (local CLI)", bin));
+        }
+        (!parts.is_empty()).then(|| format!("Detected · {}", parts.join(" · ")))
     }
 
     pub fn visible_model_provider_indices(&self) -> Vec<usize> {
@@ -963,10 +1032,15 @@ impl InlineRenderer {
         } else {
             format!("Server:    {}", res.server_url)
         };
-        let mut facts = vec![
-            server_fact,
-            format!("Workspace: {} ({}) [{}]", res.team.name, res.team.slug, res.team_role),
-        ];
+        let mut facts = vec![server_fact];
+        if res.daemon_running {
+            let daemon_fact = match res.daemon_pid {
+                Some(pid) => format!("Daemon:    running in background (pid {})", pid),
+                None => "Daemon:    running in background".to_string(),
+            };
+            facts.push(daemon_fact);
+        }
+        facts.push(format!("Workspace: {} ({}) [{}]", res.team.name, res.team.slug, res.team_role));
         if let Some(ref dir) = res.local_data_dir { facts.push(format!("Data dir:  {}", dir.display())); }
         if let Some(ref mp) = res.model_provider_configured { facts.push(format!("AI Models: {}", mp)); }
         if let Some(ref repo) = res.connected_github_repo { facts.push(format!("GitHub:    {}", repo)); }
@@ -990,10 +1064,35 @@ impl InlineRenderer {
             write_styled_line(&mut out, &[span("│  ", PromptTone::Dim), span("Slack App: ", PromptTone::Cyan), span(url.clone(), PromptTone::Dim)])?;
         }
         write_styled_line(&mut out, &[span("│", PromptTone::Dim)])?;
-        let notify_cmd = if res.notify_configured.is_some() { "`bio notify test`" } else { "`bio notify phone`" };
-        let next_hint = if res.local_mode {
-            format!("Local Biome server is running. Try `bio note write --title \"...\" --message \"...\"`, {}, or `bio server status`.", notify_cmd)
+        let plugin_names: Vec<&str> = res
+            .installed_plugins
+            .iter()
+            .map(|p| match p.harness.as_str() {
+                "claude-code" => "Claude Code",
+                "codex" => "Codex",
+                "antigravity" => "Antigravity",
+                "pi" => "Pi",
+                "opencode" => "OpenCode",
+                other => other,
+            })
+            .collect();
+        let next_hint = if !plugin_names.is_empty() {
+            let joined = plugin_names.join(", ");
+            if res.local_mode {
+                format!(
+                    "Ready! Reload plugins in {}, then ask your agent to connect GitHub/Slack or check Biome status. (`bio setup --custom` to tweak models/alerts.)",
+                    joined
+                )
+            } else {
+                format!(
+                    "Ready! Reload plugins in {}, or run `bio team invite` to add teammates.",
+                    joined
+                )
+            }
+        } else if res.local_mode {
+            "Local Biome is running. Install a plugin with `bio plugin install <harness>` or run `bio setup --custom`.".to_string()
         } else {
+            let notify_cmd = if res.notify_configured.is_some() { "`bio notify test`" } else { "`bio notify phone`" };
             format!("Ready. Try {}, `bio team settings`, or `bio team invite` to add teammates.", notify_cmd)
         };
         write_styled_line(&mut out, &[span("└  ", PromptTone::Dim), span(next_hint, PromptTone::GreenBold)])?;
@@ -1038,7 +1137,7 @@ fn render_prompt_lines(app: &WizardApp) -> Vec<PromptLine> {
         lines.push(PromptLine::new(vec![span("└  ", PromptTone::Dim), span(format!("Error: {}", err), PromptTone::RedBold)]));
     } else {
         let hint = match app.step {
-            WizardStep::ModeSelect => "↑/↓ or 1/2 choose · Enter continue · Esc quit",
+            WizardStep::ModeSelect => "↑/↓ or 1/2/3 choose · Enter continue · Esc quit",
             WizardStep::ServerAndAuth if app.editing_server_url => "Type or paste server URL · Enter connect · Esc cancel",
             WizardStep::ServerAndAuth => match app.auth_method {
                 AuthMethod::UseExistingSession | AuthMethod::GoogleBrowser => "↑/↓ choose · e change server · Enter continue · Esc back",
@@ -1081,16 +1180,25 @@ fn render_mode_lines(app: &WizardApp) -> Vec<PromptLine> {
     let options: &[(SetupMode, &str, &str)] = &[
         (
             SetupMode::Local,
-            "1. Start locally (no account, solo cross-agent memory)",
-            "Runs a private Biome server on this machine; shares memory across Claude Code, Codex & Antigravity.",
+            "1. Quick start locally (server, daemon, plugins — ready in seconds)",
+            "Starts a private Biome server & daemon, auto-configures AI, and installs detected agent plugins.",
         ),
         (
             SetupMode::CloudOrExisting,
-            "2. Join / create a team on Biome Cloud (or connect to an existing server)",
-            "Team collaboration, Slack & GitHub webhooks, Coordinator routing, and cloud workers.",
+            "2. Connect to a team or self-hosted server",
+            "Team collaboration, Slack & GitHub webhooks, Coordinator routing, and shared workspaces.",
+        ),
+        (
+            SetupMode::LocalCustom,
+            "3. Custom setup (models, providers, notifications)",
+            "Pick specific AI models, connect GitHub/Slack providers, or set up phone alerts.",
         ),
     ];
     let mut lines = vec![step_heading("How would you like to set up Biome?")];
+    if let Some(summary) = app.detected_summary_line() {
+        lines.push(PromptLine::rail_text(summary, PromptTone::Green));
+        lines.push(PromptLine::rail_blank());
+    }
     for (mode, title, desc) in options {
         lines.push(radio_line(app.mode == *mode, *title));
         lines.push(PromptLine::rail(vec![span("  ", PromptTone::Default), span(*desc, PromptTone::Dim)]));
@@ -1731,8 +1839,27 @@ pub async fn execute_non_interactive_setup(opts: SetupOptions) -> Result<SetupRe
     updated_cfg.save_server_profile(&server, Some(token), Some(user_email.clone()), Some(team.id), Some(connected_teams.clone()));
     save_config_to(&cfg_path, &updated_cfg)?;
 
+    let (daemon_pid, daemon_running) = if opts.start_daemon {
+        match ensure_daemon_running(DaemonSpawnOptions {
+            server_url: Some(server.clone()),
+            team: Some(team.id),
+            home_dir: opts.home_override.clone(),
+            config_path_override: opts.config_path_override.clone(),
+            restart: true,
+            ..Default::default()
+        })
+        .await
+        {
+            Ok(info) => (info.pid, info.running),
+            Err(_) => (None, false),
+        }
+    } else {
+        (None, false)
+    };
+
     Ok(SetupResult {
         server_url: server, local_mode: opts.local_mode, local_data_dir: local_data_dir_used, local_server_pid,
+        daemon_pid, daemon_running,
         user_email, team, team_created, team_role, connected_teams, preferred_harness, worker_model,
         installed_providers, installed_plugins, model_provider_configured,
         connected_github_repo, slack_manifest_url, notify_configured, notify_subscribe_url, config_saved_to: cfg_path,
@@ -1771,9 +1898,15 @@ async fn run_interactive_tui(opts: SetupOptions) -> Result<SetupResult> {
     app.install_slack_provider = opts.install_slack_provider;
 
     let http = reqwest::Client::new();
-    if opts.local_mode {
+    let quick_local_flag = opts.local_mode && !opts.custom;
+    if opts.custom {
+        app.mode = SetupMode::LocalCustom;
+        if let Err(e) = bootstrap_local_tui_step(&http, &mut app, true).await {
+            app.error_message = Some(format!("{:#}", e));
+        }
+    } else if opts.local_mode {
         app.mode = SetupMode::Local;
-        if let Err(e) = bootstrap_local_tui_step(&http, &mut app).await {
+        if let Err(e) = bootstrap_local_tui_step(&http, &mut app, false).await {
             app.error_message = Some(format!("{:#}", e));
         }
     } else if opts.server_url.is_some() {
@@ -1799,9 +1932,17 @@ async fn run_interactive_tui(opts: SetupOptions) -> Result<SetupResult> {
 
     let mut renderer = InlineRenderer::new();
     let _ = renderer.print_intro();
-    if opts.local_mode && app.local_mode {
-        let _ = renderer.commit("Mode", "Start locally (no account, solo cross-agent memory)");
+    if opts.custom && app.local_mode {
+        let _ = renderer.commit("Mode", "Custom setup");
         if let Some(ref msg) = app.status_message { let _ = renderer.print_status(msg); }
+    } else if quick_local_flag && app.local_mode {
+        let _ = renderer.commit("Mode", "Quick start locally");
+        if let Some(ref msg) = app.status_message { let _ = renderer.print_status(msg); }
+        app.apply_local_quick_start_defaults();
+        if finish_tui_setup(&mut renderer, &mut app, &opts, &cfg_path).await? {
+            drop(_raw_guard);
+            return app.result.ok_or_else(|| anyhow::anyhow!("setup exited before completion"));
+        }
     }
 
     let run_res = run_tui_loop(&mut renderer, &mut app, &opts, &cfg_path, &http).await;
@@ -1822,7 +1963,7 @@ fn step_after_team(app: &WizardApp) -> WizardStep {
     }
 }
 
-async fn bootstrap_local_tui_step(http: &reqwest::Client, app: &mut WizardApp) -> Result<()> {
+async fn bootstrap_local_tui_step(http: &reqwest::Client, app: &mut WizardApp, force_custom: bool) -> Result<()> {
     let info = ensure_local_server_running(app.local_port, app.local_data_dir.clone()).await?;
     let local_login_secret = read_local_login_secret(&info.data_dir);
     let (tok, user_email) = resolve_auth(http, &info.url, None, Some(default_local_user_email()), local_login_secret.as_deref()).await?;
@@ -1848,8 +1989,8 @@ async fn bootstrap_local_tui_step(http: &reqwest::Client, app: &mut WizardApp) -
         app.existing_teams = teams;
         app.selected_team_idx = 0;
         app.create_new_team = false;
-        app.skipped_ai_models_step = keys_ready;
-        app.skipped_providers_step = provider_count > 0;
+        app.skipped_ai_models_step = !force_custom && keys_ready;
+        app.skipped_providers_step = !force_custom && provider_count > 0;
         app.step = step_after_team(app);
     } else {
         app.existing_teams = Vec::new();
@@ -2321,21 +2462,39 @@ async fn run_tui_loop(
                     WizardStep::ModeSelect => match key.code {
                         KeyCode::Esc => { cancel_wizard(renderer, app); return Ok(()); }
                         KeyCode::Up | KeyCode::Char('k') | KeyCode::Down | KeyCode::Char('j') => {
-                            app.mode = if app.mode == SetupMode::Local { SetupMode::CloudOrExisting } else { SetupMode::Local };
+                            const MODES: [SetupMode; 3] = [SetupMode::Local, SetupMode::CloudOrExisting, SetupMode::LocalCustom];
+                            let idx = MODES.iter().position(|m| *m == app.mode).unwrap_or(0);
+                            let down = matches!(key.code, KeyCode::Down | KeyCode::Char('j'));
+                            app.mode = MODES[wrap_cursor(idx, MODES.len(), down)];
                         }
                         KeyCode::Char('1') => app.mode = SetupMode::Local,
                         KeyCode::Char('2') => app.mode = SetupMode::CloudOrExisting,
+                        KeyCode::Char('3') => app.mode = SetupMode::LocalCustom,
                         KeyCode::Enter => match app.mode {
                             SetupMode::Local => {
-                                renderer.commit("Mode", "Start locally (no account, solo cross-agent memory)")?;
-                                if let Err(e) = bootstrap_local_tui_step(http, app).await {
+                                renderer.commit("Mode", "Quick start locally")?;
+                                if let Err(e) = bootstrap_local_tui_step(http, app, false).await {
+                                    app.error_message = Some(format!("{:#}", e));
+                                } else {
+                                    if let Some(ref msg) = app.status_message {
+                                        renderer.print_status(msg)?;
+                                    }
+                                    app.apply_local_quick_start_defaults();
+                                    if finish_tui_setup(renderer, app, opts, cfg_path).await? {
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                            SetupMode::LocalCustom => {
+                                renderer.commit("Mode", "Custom setup")?;
+                                if let Err(e) = bootstrap_local_tui_step(http, app, true).await {
                                     app.error_message = Some(format!("{:#}", e));
                                 } else if let Some(ref msg) = app.status_message {
                                     renderer.print_status(msg)?;
                                 }
                             }
                             SetupMode::CloudOrExisting => {
-                                renderer.commit("Mode", "Join / create a team on Biome Cloud (or connect to an existing server)")?;
+                                renderer.commit("Mode", "Connect to a team or self-hosted server")?;
                                 app.local_mode = false;
                                 app.install_github_provider = opts.install_github_provider;
                                 app.install_gitlab_provider = opts.install_gitlab_provider;
@@ -2900,7 +3059,7 @@ async fn finish_tui_setup(
             }
         };
     let exec_opts = SetupOptions {
-        server_url: Some(app.server_url.clone()), local_mode: app.local_mode, local_port: app.local_port,
+        server_url: Some(app.server_url.clone()), local_mode: app.local_mode, custom: opts.custom, local_port: app.local_port,
         local_data_dir: app.local_data_dir.clone(), token: Some(app.token.clone()), dev_email: None,
         team_slug: if app.create_new_team {
             Some(app.new_team_slug.trim().to_string())
@@ -2924,6 +3083,7 @@ async fn finish_tui_setup(
         plugin_root_override: opts.plugin_root_override.clone(),
         config_path_override: Some(cfg_path.to_path_buf()),
         home_override: opts.home_override.clone(),
+        start_daemon: opts.start_daemon,
         non_interactive: true,
     };
     match execute_non_interactive_setup(exec_opts).await {
