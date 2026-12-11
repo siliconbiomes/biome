@@ -1080,7 +1080,7 @@ impl InlineRenderer {
             let joined = plugin_names.join(", ");
             if res.local_mode {
                 format!(
-                    "Ready! Reload plugins in {}, then ask your agent to connect GitHub/Slack or check Biome status. (`bio setup --custom` to tweak models/alerts.)",
+                    "Ready! Reload plugins in {}, then ask your agent to connect data providers such as GitHub / Slack / Linear or check Biome status. (`bio setup --custom` to tweak models/alerts.)",
                     joined
                 )
             } else {
