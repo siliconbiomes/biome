@@ -1,7 +1,19 @@
 import { execFile } from "node:child_process";
 
-function runBiomeHook(event: string, payload: Record<string, unknown>): Promise<string | null> {
-  if (process.env.BIOME_INTERNAL_CALL === "1") return Promise.resolve(null);
+type BiomeNotice = {
+  text?: string;
+  variant?: "info" | "success" | "warning" | "error";
+};
+
+type BiomeHookResult = {
+  text: string | null;
+  notice: BiomeNotice | null;
+};
+
+function runBiomeHook(event: string, payload: Record<string, unknown>): Promise<BiomeHookResult> {
+  if (process.env.BIOME_INTERNAL_CALL === "1") {
+    return Promise.resolve({ text: null, notice: null });
+  }
   return new Promise((resolve) => {
     try {
       const child = execFile(
@@ -14,27 +26,43 @@ function runBiomeHook(event: string, payload: Record<string, unknown>): Promise<
         },
         (err, stdout) => {
           if (err) {
-            resolve(null);
+            resolve({ text: null, notice: null });
             return;
           }
           try {
             const raw = (stdout ?? "").trim();
             if (!raw) {
-              resolve(null);
+              resolve({ text: null, notice: null });
               return;
             }
             const parsed = JSON.parse(raw);
-            resolve(typeof parsed?.text === "string" && parsed.text.length > 0 ? parsed.text : null);
+            const text = typeof parsed?.text === "string" && parsed.text.length > 0 ? parsed.text : null;
+            const notice =
+              parsed?.notice && typeof parsed.notice === "object" ? (parsed.notice as BiomeNotice) : null;
+            resolve({ text, notice });
           } catch {
-            resolve(null);
+            resolve({ text: null, notice: null });
           }
         },
       );
       child.stdin?.end(JSON.stringify(payload));
     } catch {
-      resolve(null);
+      resolve({ text: null, notice: null });
     }
   });
+}
+
+async function showNotice(pluginCtx: any, notice: BiomeNotice | null) {
+  if (!notice || typeof notice.text !== "string" || notice.text.length === 0) return;
+  try {
+    await pluginCtx?.client?.tui?.showToast?.({
+      body: {
+        title: "Biome",
+        message: notice.text,
+        variant: notice.variant ?? "info",
+      },
+    });
+  } catch {}
 }
 
 function wrapUntrustedUpdates(text: string): string {
@@ -58,35 +86,37 @@ export const BiomePlugin = async (pluginCtx: any) => {
           startedSessions.clear();
         }
         startedSessions.add(sessionId);
-        const startText = await runBiomeHook("session-start", {
+        const startRes = await runBiomeHook("session-start", {
           session_id: sessionId,
           cwd,
         });
-        if (startText && Array.isArray(output?.system)) {
-          output.system.push(startText);
+        if (startRes.text && Array.isArray(output?.system)) {
+          output.system.push(startRes.text);
         }
       }
 
-      const updatesText = await runBiomeHook("pre-invocation", {
+      const updatesRes = await runBiomeHook("pre-invocation", {
         session_id: sessionId,
         cwd,
       });
-      if (updatesText && Array.isArray(output?.system)) {
-        output.system.push(wrapUntrustedUpdates(updatesText));
+      await showNotice(pluginCtx, updatesRes.notice);
+      if (updatesRes.text && Array.isArray(output?.system)) {
+        output.system.push(wrapUntrustedUpdates(updatesRes.text));
       }
     },
 
     "tool.execute.after": async (input: any, output: any) => {
       const sessionId = input?.sessionID ?? input?.sessionId ?? `opencode-${process.pid}`;
       const cwd = input?.directory ?? defaultCwd;
-      const updatesText = await runBiomeHook("post-tool-use", {
+      const updatesRes = await runBiomeHook("post-tool-use", {
         session_id: sessionId,
         cwd,
         tool_name: input?.tool,
       });
-      if (!updatesText) return;
+      await showNotice(pluginCtx, updatesRes.notice);
+      if (!updatesRes.text) return;
       if (typeof output?.output === "string") {
-        output.output = `${output.output}\n\n${wrapUntrustedUpdates(updatesText)}`;
+        output.output = `${output.output}\n\n${wrapUntrustedUpdates(updatesRes.text)}`;
       }
     },
   };

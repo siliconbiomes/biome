@@ -176,7 +176,7 @@ pub async fn run_plugin_hook(
                 "harness": harness, "event": event, "session_key": session_key,
                 "cwd": active_cwd, "mode": "inbound_only", "team_ids": effective_team_ids,
             }),
-            hook_output: format_context_injection(harness, "SessionStart", &instructions),
+            hook_output: format_context_injection(harness, "SessionStart", &instructions, None),
         });
     }
 
@@ -305,7 +305,13 @@ async fn poll_incoming_updates(
         json!({})
     } else {
         let rendered = format_incoming_updates(&inbox_messages, &team_events);
-        format_context_injection(harness, if event == "pre-invocation" { "PreInvocation" } else { "PostToolUse" }, &rendered)
+        let notice = build_visual_notice(&inbox_messages, &team_events);
+        let hook_event_name = match (harness, event) {
+            ("claude-code", "pre-invocation") => "UserPromptSubmit",
+            (_, "pre-invocation") => "PreInvocation",
+            _ => "PostToolUse",
+        };
+        format_context_injection(harness, hook_event_name, &rendered, notice.as_ref())
     };
     if let Some(obj) = updates.as_object_mut() {
         obj.insert("inbox_messages".to_string(), Value::Array(inbox_messages));
@@ -313,11 +319,212 @@ async fn poll_incoming_updates(
     Ok(PluginHookOutput { details: updates, hook_output })
 }
 
-fn format_context_injection(harness: &str, hook_event_name: &str, message: &str) -> Value {
+struct VisualNotice {
+    plain: String,
+    markdown: String,
+    status: String,
+    level: &'static str,
+    variant: &'static str,
+}
+
+fn sanitize_visual_text(s: &str, max_chars: usize) -> String {
+    let collapsed = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = collapsed.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", taken.trim_end())
+    } else {
+        taken
+    }
+}
+
+fn escape_visual_markdown(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if matches!(ch, '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn strip_worker_title_prefix(raw: &str) -> &str {
+    for prefix in [
+        "Worker completed: ",
+        "Worker failed: ",
+        "Session completed: ",
+        "Session failed: ",
+    ] {
+        if let Some(rest) = raw.strip_prefix(prefix) {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                return trimmed;
+            }
+        }
+    }
+    raw.trim()
+}
+
+fn build_visual_notice(inbox_messages: &[Value], team_events: &[Value]) -> Option<VisualNotice> {
+    struct NoticeItem {
+        rank: u8,
+        label: &'static str,
+        detail: String,
+        short_detail: String,
+        level: &'static str,
+        variant: &'static str,
+        run_key: Option<String>,
+    }
+
+    let mut items: Vec<NoticeItem> = Vec::new();
+    for ev in team_events {
+        let event_type = ev.get("event_type").and_then(Value::as_str).unwrap_or("");
+        let (rank, label, level, variant) = match event_type {
+            "coordinator.session.failed" => (4u8, "Biome worker failed", "error", "error"),
+            "coordinator.session.completed" => (3u8, "Biome worker completed", "info", "success"),
+            "coordinator.session.woken" => (2u8, "Biome session woken", "info", "info"),
+            "coordinator.session.spawned" => (1u8, "Biome worker started", "info", "info"),
+            _ => continue,
+        };
+        let raw_title = ev.get("title").and_then(Value::as_str).unwrap_or("");
+        let cleaned_title = strip_worker_title_prefix(raw_title);
+        let detail = sanitize_visual_text(
+            if cleaned_title.is_empty() { label } else { cleaned_title },
+            80,
+        );
+        let short_detail = sanitize_visual_text(
+            if cleaned_title.is_empty() { label } else { cleaned_title },
+            36,
+        );
+        let run_key = ev
+            .pointer("/metadata/run_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                let norm = detail.to_ascii_lowercase();
+                (!norm.is_empty()).then(|| format!("title:{}", norm))
+            });
+        if let Some(ref rk) = run_key {
+            if let Some(existing) = items.iter_mut().find(|it| it.run_key.as_deref() == Some(rk.as_str())) {
+                if rank >= existing.rank {
+                    *existing = NoticeItem { rank, label, detail, short_detail, level, variant, run_key };
+                }
+                continue;
+            }
+        }
+        items.push(NoticeItem { rank, label, detail, short_detail, level, variant, run_key });
+    }
+
+    for msg in inbox_messages {
+        let title = sanitize_visual_text(
+            msg.get("thread_title").and_then(Value::as_str).unwrap_or("Peer message"),
+            48,
+        );
+        let snippet = sanitize_visual_text(
+            msg.get("content").and_then(Value::as_str).unwrap_or(""),
+            48,
+        );
+        let detail = if snippet.is_empty() {
+            title.clone()
+        } else {
+            format!("{} - {}", title, snippet)
+        };
+        items.push(NoticeItem {
+            rank: 2,
+            label: "Biome message",
+            detail,
+            short_detail: sanitize_visual_text(&title, 36),
+            level: "info",
+            variant: "info",
+            run_key: None,
+        });
+    }
+
+    if items.is_empty() {
+        return None;
+    }
+
+    items.sort_by(|a, b| b.rank.cmp(&a.rank));
+    let level = if items.iter().any(|i| i.level == "error") { "error" } else { "info" };
+    let variant = if items.iter().any(|i| i.variant == "error") {
+        "error"
+    } else if items.iter().any(|i| i.variant == "success") {
+        "success"
+    } else {
+        "info"
+    };
+
+    let shown = items.len().min(3);
+    let extra = items.len().saturating_sub(shown);
+    let plain_parts: Vec<String> = items
+        .iter()
+        .take(shown)
+        .map(|i| format!("{}: {}", i.label, i.detail))
+        .collect();
+    let md_parts: Vec<String> = items
+        .iter()
+        .take(shown)
+        .map(|i| format!("**{}:** {}", i.label, escape_visual_markdown(&i.detail)))
+        .collect();
+    let suffix = if extra > 0 { format!(" (+{} more)", extra) } else { String::new() };
+    let plain = format!("{}{}", plain_parts.join("; "), suffix);
+    let markdown = format!("{}{}", md_parts.join("\n"), suffix);
+    let first = &items[0];
+    let status = if items.len() > 1 {
+        format!("{}: {} (+{})", first.label, first.short_detail, items.len() - 1)
+    } else {
+        format!("{}: {}", first.label, first.short_detail)
+    };
+    Some(VisualNotice { plain, markdown, status, level, variant })
+}
+
+fn format_context_injection(
+    harness: &str,
+    hook_event_name: &str,
+    message: &str,
+    notice: Option<&VisualNotice>,
+) -> Value {
     match harness {
-        "antigravity" => json!({ "injectSteps": [{ "systemMessage": { "systemMessage": message } }] }),
-        "claude-code" | "codex" => json!({ "hookSpecificOutput": { "hookEventName": hook_event_name, "additionalContext": message } }),
-        _ => json!({ "text": message }),
+        "antigravity" => {
+            let mut step = json!({ "systemMessage": message });
+            if let Some(n) = notice {
+                step["metadata"] = json!({ "user_markdown": n.markdown });
+            }
+            json!({ "injectSteps": [{ "systemMessage": step }] })
+        }
+        "claude-code" | "codex" => {
+            let mut out = json!({
+                "hookSpecificOutput": {
+                    "hookEventName": hook_event_name,
+                    "additionalContext": message
+                }
+            });
+            if let Some(n) = notice {
+                out["systemMessage"] = json!(n.plain);
+            }
+            out
+        }
+        _ => {
+            let mut out = json!({ "text": message });
+            if let Some(n) = notice {
+                out["notice"] = json!({
+                    "text": n.plain,
+                    "status": n.status,
+                    "level": n.level,
+                    "variant": n.variant
+                });
+            }
+            out
+        }
     }
 }
 

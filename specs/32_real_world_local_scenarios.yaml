@@ -181,6 +181,49 @@ cases:
           - "body.woken == true"
           - 'body.thread.title contains "api-gateway"'
 
+      # Seed plugin hook cursors across Antigravity, Claude Code, and Pi before worker runs
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "session-start"
+        stdin: |
+          {
+            "conversationId": "vis-agy-32",
+            "modelName": "gemini-4",
+            "hookEventName": "SessionStart"
+          }
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "session-start"
+        stdin: |
+          {
+            "session_id": "vis-cc-32",
+            "hook_event_name": "SessionStart"
+          }
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "plugin"
+          - "hook"
+          - "pi"
+          - "session-start"
+        stdin: |
+          {
+            "session_id": "vis-pi-32"
+          }
+
       # Scenario 5/8 regression: Word-boundary worker log tail summary (no mid-word slice)
       - step: http
         method: POST
@@ -241,6 +284,60 @@ cases:
           - 'body.events[0].summary contains ": …kappa lambda"'
           - 'body.events[0].summary contains "TAIL_MARKER_ONE TAIL_MARKER_TWO verified clean summary end."'
           - '!(body.events[0].summary contains "PREFIXWORD_AAAA")'
+
+      # Visual worker-completion badges across plugins (Antigravity, Claude Code, Pi) with run_id dedup
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "pre-invocation"
+        stdin: |
+          {
+            "conversationId": "vis-agy-32",
+            "hookEventName": "PreInvocation"
+          }
+        assert:
+          - 'body.injectSteps[0].systemMessage.metadata.user_markdown contains "**Biome worker completed:** Fix Sentry: KeyError in checkout worker"'
+          - '!(body.injectSteps[0].systemMessage.metadata.user_markdown contains "Biome worker started")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "pre-invocation"
+        stdin: |
+          {
+            "session_id": "vis-cc-32",
+            "hook_event_name": "UserPromptSubmit"
+          }
+        assert:
+          - 'body.hookSpecificOutput.hookEventName == "UserPromptSubmit"'
+          - 'body.systemMessage contains "Biome worker completed: Fix Sentry: KeyError in checkout worker"'
+          - '!(body.systemMessage contains "Biome worker started")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "plugin"
+          - "hook"
+          - "pi"
+          - "pre-invocation"
+        stdin: |
+          {
+            "session_id": "vis-pi-32"
+          }
+        assert:
+          - 'body.notice.text contains "Biome worker completed: Fix Sentry: KeyError in checkout worker"'
+          - 'body.notice.status contains "Biome worker completed: Fix Sentry:"'
+          - 'body.notice.level == "info"'
+          - 'body.notice.variant == "success"'
 
       # Scenario 7: Compaction + keep-Tag Immunity
       - step: cli

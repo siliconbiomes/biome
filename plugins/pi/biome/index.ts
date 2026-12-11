@@ -1,7 +1,21 @@
 import { execFile } from "node:child_process";
 
-function runBiomeHook(event: string, payload: Record<string, unknown>): Promise<string | null> {
-  if (process.env.BIOME_INTERNAL_CALL === "1") return Promise.resolve(null);
+type BiomeNotice = {
+  text?: string;
+  status?: string;
+  level?: "info" | "warning" | "error";
+  variant?: "info" | "success" | "warning" | "error";
+};
+
+type BiomeHookResult = {
+  text: string | null;
+  notice: BiomeNotice | null;
+};
+
+function runBiomeHook(event: string, payload: Record<string, unknown>): Promise<BiomeHookResult> {
+  if (process.env.BIOME_INTERNAL_CALL === "1") {
+    return Promise.resolve({ text: null, notice: null });
+  }
   return new Promise((resolve) => {
     try {
       const child = execFile(
@@ -14,27 +28,46 @@ function runBiomeHook(event: string, payload: Record<string, unknown>): Promise<
         },
         (err, stdout) => {
           if (err) {
-            resolve(null);
+            resolve({ text: null, notice: null });
             return;
           }
           try {
             const raw = (stdout ?? "").trim();
             if (!raw) {
-              resolve(null);
+              resolve({ text: null, notice: null });
               return;
             }
             const parsed = JSON.parse(raw);
-            resolve(typeof parsed?.text === "string" && parsed.text.length > 0 ? parsed.text : null);
+            const text = typeof parsed?.text === "string" && parsed.text.length > 0 ? parsed.text : null;
+            const notice =
+              parsed?.notice && typeof parsed.notice === "object" ? (parsed.notice as BiomeNotice) : null;
+            resolve({ text, notice });
           } catch {
-            resolve(null);
+            resolve({ text: null, notice: null });
           }
         },
       );
       child.stdin?.end(JSON.stringify(payload));
     } catch {
-      resolve(null);
+      resolve({ text: null, notice: null });
     }
   });
+}
+
+function showNotice(ctx: any, notice: BiomeNotice | null) {
+  if (!notice) return;
+  try {
+    if (typeof notice.text === "string" && notice.text.length > 0) {
+      ctx?.ui?.notify?.(notice.text, notice.level ?? "info");
+    }
+    if (typeof notice.status === "string" && notice.status.length > 0) {
+      const color =
+        notice.variant === "success" ? "success" : notice.variant === "error" ? "error" : "accent";
+      const styled =
+        typeof ctx?.ui?.theme?.fg === "function" ? ctx.ui.theme.fg(color, notice.status) : notice.status;
+      ctx?.ui?.setStatus?.("biome", styled);
+    }
+  } catch {}
 }
 
 function wrapUntrustedUpdates(text: string): string {
@@ -58,19 +91,20 @@ export default function biomeExtension(pi: any) {
 
     if (startedSession !== sessionId) {
       startedSession = sessionId;
-      const startText = await runBiomeHook("session-start", {
+      const startRes = await runBiomeHook("session-start", {
         session_id: sessionId,
         cwd,
       });
-      if (startText) injections.push(startText);
+      if (startRes.text) injections.push(startRes.text);
     }
 
-    const updatesText = await runBiomeHook("pre-invocation", {
+    const updatesRes = await runBiomeHook("pre-invocation", {
       session_id: sessionId,
       cwd,
     });
-    if (updatesText) {
-      injections.push(wrapUntrustedUpdates(updatesText));
+    showNotice(ctx, updatesRes.notice);
+    if (updatesRes.text) {
+      injections.push(wrapUntrustedUpdates(updatesRes.text));
     }
 
     if (injections.length === 0) return;
@@ -85,15 +119,16 @@ export default function biomeExtension(pi: any) {
       startedSession ??
       `pi-${process.pid}`;
     const cwd = ctx?.cwd ?? process.cwd();
-    const updatesText = await runBiomeHook("post-tool-use", {
+    const updatesRes = await runBiomeHook("post-tool-use", {
       session_id: sessionId,
       cwd,
       tool_name: event?.toolName,
     });
-    if (!updatesText) return;
+    showNotice(ctx, updatesRes.notice);
+    if (!updatesRes.text) return;
     const existing = Array.isArray(event?.content) ? event.content : [];
     return {
-      content: [...existing, { type: "text", text: `\n${wrapUntrustedUpdates(updatesText)}` }],
+      content: [...existing, { type: "text", text: `\n${wrapUntrustedUpdates(updatesRes.text)}` }],
     };
   });
 }
