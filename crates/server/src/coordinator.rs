@@ -1767,8 +1767,20 @@ fn read_log_tail_summary(path: &std::path::Path, max_chars: usize) -> String {
     let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: Vec<char> = collapsed.chars().collect();
     if chars.len() <= max_chars {
-        collapsed
-    } else {
-        chars[chars.len() - max_chars..].iter().collect()
+        return collapsed;
     }
+    let keep = max_chars.saturating_sub(1);
+    let raw_start = chars.len().saturating_sub(keep);
+    let snapped = if raw_start > 0 && !chars[raw_start - 1].is_whitespace() {
+        chars[raw_start..]
+            .iter()
+            .position(|c| c.is_whitespace())
+            .map(|off| raw_start + off + 1)
+            .filter(|&idx| idx < chars.len())
+            .unwrap_or(raw_start)
+    } else {
+        raw_start
+    };
+    let tail: String = chars[snapped..].iter().collect();
+    format!("…{}", tail)
 }

@@ -1,0 +1,436 @@
+name: "Real-World Local E2E Scenarios Specs"
+description: "Verifies end-to-end real-world local workflows: memory superseding, custom Sentry webhook provider + search, cross-session attachment + --wake handoff, word-boundary worker log summaries, keep-tag compaction immunity, and server restart + daemon offline queue drain."
+cases:
+  - name: "End-to-end real-world local scenarios: superseding, custom Sentry provider, --wake attachment handoff, word-boundary worker summaries, keep compaction, and daemon offline queue drain"
+    kind: http_scenario
+    steps:
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+          BIOME_LOCAL_SPAWN_CMD: 'printf "PREFIXWORD_AAAA %s TAIL_MARKER_ONE TAIL_MARKER_TWO verified clean summary end.\n" "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon"'
+          BIOME_LOCAL_WAKE_CMD: 'printf "%s|%s\n" "$BIOME_WAKE_SESSION_KEY" "$BIOME_WAKE_PROMPT" >> "{{ vars.tmp_dir }}/woken-s32.txt"'
+        args:
+          - "setup"
+          - "--local"
+          - "--local-port"
+          - "17439"
+          - "--local-data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+          - "--config-path"
+          - "{{ vars.tmp_dir }}/s32-cfg.toml"
+          - "--dev-email"
+          - "real-e2e@biome.local"
+          - "--plugin"
+          - "none"
+          - "--no-github-provider"
+          - "--non-interactive"
+        save:
+          local_team_id: "body.team.id"
+        assert:
+          - "body.local_mode == true"
+          - 'body.server_url == "http://127.0.0.1:17439"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "auth"
+          - "create-token"
+          - "--name"
+          - "s32-token"
+        save:
+          local_token: "body.token"
+
+      # Scenario 4: Memory Superseding & Semantic Search
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "note"
+          - "write"
+          - "--title"
+          - "ADR-12: Job Locking"
+          - "--message"
+          - "Use Redis SETNX for distributed job locks across workers."
+        save:
+          adr12_id: "body.note.id"
+        assert:
+          - 'body.note.title == "ADR-12: Job Locking"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "note"
+          - "write"
+          - "--supersedes"
+          - "{{ vars.adr12_id }}"
+          - "--title"
+          - "ADR-19: Replace Redis Locks with Postgres Advisory Locks"
+          - "--message"
+          - "All services must use postgres_advisory_locks instead of Redis."
+        save:
+          adr19_id: "body.note.id"
+        assert:
+          - 'body.note.supersedes_note_id == vars.adr12_id'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "search"
+          - "distributed job lock"
+        assert:
+          - 'stdout contains "ADR-19: Replace Redis Locks with Postgres Advisory Locks"'
+          - '!(stdout contains "ADR-12: Job Locking")'
+
+      # Scenario 6: Custom Sentry Webhook Provider -> Live Ingest -> Search
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        temp_files:
+          sentry_yaml:
+            filename: "sentry-alerts.yaml"
+            content: |
+              apiVersion: biomes.dev/v1
+              kind: Provider
+              metadata:
+                slug: sentry-alerts
+                name: Sentry Alerts
+              spec:
+                source:
+                  type: webhook
+                rules:
+                  - name: sentry_issue_triggered
+                    when: 'payload.action == "triggered"'
+                    extract:
+                      eventType: '"sentry.alert.triggered"'
+                      externalId: 'payload.data.issue.id'
+                      actor: '"sentry"'
+                      title: 'payload.data.issue.title'
+                      summary: 'payload.data.issue.culprit'
+                      tags: '["sentry", payload.data.issue.level]'
+                      metadata:
+                        level: 'payload.data.issue.level'
+        args:
+          - "provider"
+          - "apply"
+          - "--file"
+          - "{{ vars.file_sentry_yaml }}"
+        assert:
+          - 'body.slug == "sentry-alerts"'
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17439/api/v1/ingest/webhook/{{ vars.local_team_id }}/sentry-alerts"
+        body:
+          action: "triggered"
+          data:
+            issue:
+              id: "SEN-991"
+              title: "ZeroDivisionError in /v2/quote"
+              culprit: "api/quote.py:44"
+              level: "fatal"
+        expect_status: 201
+        assert:
+          - "body.matched == true"
+          - 'body.event.event_type == "sentry.alert.triggered"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "search"
+          - "ZeroDivisionError"
+        assert:
+          - 'stdout contains "ZeroDivisionError in /v2/quote"'
+
+      # Scenario 3: Cross-Session Attachment + --wake Handoff
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17439/api/v1/sessions/sync"
+        headers:
+          Authorization: "Bearer {{ vars.local_token }}"
+        body:
+          team_ids: ["{{ vars.local_team_id }}"]
+          session_key: "api-gateway-sess-32"
+          agent_name: "api-gateway (claude-sonnet)"
+          harness: "antigravity"
+          metadata:
+            cwd: "{{ vars.tmp_dir }}"
+        expect_status: 201
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        temp_files:
+          jwt_claims:
+            filename: "jwt-claims.json"
+            content: '{"actor":{"user_id":"u_42","org_id":"org_9"}}'
+        args:
+          - "message"
+          - "send"
+          - "--to"
+          - "api-gateway-sess-32"
+          - "--attach"
+          - "{{ vars.file_jwt_claims }}"
+          - "--wake"
+          - "--message"
+          - "Updated JWT claims to nested actor object"
+        assert:
+          - "body.woken == true"
+          - 'body.thread.title contains "api-gateway"'
+
+      # Scenario 5/8 regression: Word-boundary worker log tail summary (no mid-word slice)
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17439/api/v1/teams/{{ vars.local_team_id }}/coordinator/rules"
+        headers:
+          Authorization: "Bearer {{ vars.local_token }}"
+        body:
+          yaml: |
+            apiVersion: biomes.dev/v1
+            kind: CoordinatorRule
+            metadata:
+              slug: s32-sentry-worker
+              name: Spawn worker on fatal Sentry alert
+            spec:
+              on: ["provider"]
+              when: 'event.event_type == "sentry.alert.triggered" && event.metadata.level == "fatal"'
+              stopAfterMatch: true
+              actions:
+                - type: create_worker
+                  approvalRequired: false
+                  title: "Fix Sentry: {{ event.title }}"
+                  prompt: "Diagnose {{ event.title }}"
+        expect_status: 201
+
+      - step: http
+        method: POST
+        path: "http://127.0.0.1:17439/api/v1/ingest/webhook/{{ vars.local_team_id }}/sentry-alerts"
+        body:
+          action: "triggered"
+          data:
+            issue:
+              id: "SEN-992"
+              title: "KeyError in checkout worker"
+              culprit: "api/checkout.py:19"
+              level: "fatal"
+        expect_status: 201
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "stream"
+          - "--once"
+          - "--json"
+        assert:
+          - 'stdout contains "Worker completed: Fix Sentry: KeyError in checkout worker"'
+          - 'stdout contains ": …kappa lambda"'
+          - '!(stdout contains "PREFIXWORD_AAAA")'
+
+      - step: http
+        method: GET
+        path: "http://127.0.0.1:17439/api/v1/teams/{{ vars.local_team_id }}/events?limit=20"
+        headers:
+          Authorization: "Bearer {{ vars.local_token }}"
+        expect_status: 200
+        assert:
+          - 'body.events[0].event_type == "coordinator.session.completed"'
+          - 'body.events[0].summary contains ": …kappa lambda"'
+          - 'body.events[0].summary contains "TAIL_MARKER_ONE TAIL_MARKER_TWO verified clean summary end."'
+          - '!(body.events[0].summary contains "PREFIXWORD_AAAA")'
+
+      # Scenario 7: Compaction + keep-Tag Immunity
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        temp_files:
+          soc2_file:
+            filename: "soc2-evidence.yaml"
+            content: "soc2: approved"
+        args:
+          - "note"
+          - "write"
+          - "--title"
+          - "SOC2 Compliance Snapshot Q3"
+          - "--attach"
+          - "{{ vars.file_soc2_file }}"
+          - "--message"
+          - "Must survive compaction even when superseded."
+        save:
+          comp_keep_id: "body.note.id"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "note"
+          - "keep"
+          - "{{ vars.comp_keep_id }}"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "note"
+          - "write"
+          - "--supersedes"
+          - "{{ vars.comp_keep_id }}"
+          - "--title"
+          - "SOC2 Compliance Snapshot Q4"
+          - "--message"
+          - "Updated Q4 evidence"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "compact"
+          - "--as-of"
+          - "2099-01-01T00:00:00Z"
+        assert:
+          - "body.notes_removed >= 1"
+          - "body.notes_kept_by_tag >= 1"
+
+      - step: http
+        method: GET
+        path: "http://127.0.0.1:17439/api/v1/teams/{{ vars.local_team_id }}/notes/{{ vars.comp_keep_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.local_token }}"
+        expect_status: 200
+        assert:
+          - "len(body.attachments) == 1"
+
+      - step: http
+        method: GET
+        path: "http://127.0.0.1:17439/api/v1/teams/{{ vars.local_team_id }}/notes/{{ vars.adr12_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.local_token }}"
+        expect_status: 404
+
+      # Scenario 10: Local Server Restart + Daemon Offline Queue Drain
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "daemon"
+          - "start"
+          - "--team"
+          - "{{ vars.local_team_id }}"
+          - "--socket"
+          - "{{ vars.tmp_dir }}/s32.sock"
+          - "--spool"
+          - "{{ vars.tmp_dir }}/s32.spool.jsonl"
+          - "--no-watch-harnesses"
+        assert:
+          - "body.running == true"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "server"
+          - "stop"
+          - "--port"
+          - "17439"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+        assert:
+          - "body.stopped == true"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "daemon"
+          - "emit"
+          - "--socket"
+          - "{{ vars.tmp_dir }}/s32.sock"
+          - "--type"
+          - "local.offline.check"
+          - "--title"
+          - "Queued while server offline"
+          - "--summary"
+          - "Offline resilience spec event"
+        assert:
+          - "body.ok == true"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "daemon"
+          - "status"
+          - "--socket"
+          - "{{ vars.tmp_dir }}/s32.sock"
+        assert:
+          - "body.queued >= 1"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "server"
+          - "start"
+          - "--port"
+          - "17439"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+        assert:
+          - "body.running == true"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "daemon"
+          - "flush"
+          - "--socket"
+          - "{{ vars.tmp_dir }}/s32.sock"
+        assert:
+          - "body.queued == 0"
+          - "body.forwarded_total >= 1"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "stream"
+          - "--once"
+          - "--json"
+        assert:
+          - 'stdout contains "Queued while server offline"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "search"
+          - "Postgres Advisory Locks"
+        assert:
+          - 'stdout contains "ADR-19: Replace Redis Locks with Postgres Advisory Locks"'
+
+      # Cleanup daemon & local server
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "daemon"
+          - "stop"
+          - "--socket"
+          - "{{ vars.tmp_dir }}/s32.sock"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "server"
+          - "stop"
+          - "--port"
+          - "17439"
+          - "--data-dir"
+          - "{{ vars.tmp_dir }}/local-data"
+        assert:
+          - "body.stopped == true"

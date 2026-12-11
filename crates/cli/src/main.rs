@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use biome_cli::api::{check_resp, check_resp_ctx, print_json, Api};
+use biome_cli::api::{check_resp, check_resp_ctx, print_json, write_stdout_line, Api};
 use biome_cli::config::{normalize_server_url, normalize_user_server_input, CliConfig};
 use biome_cli::daemon::{
     default_daemon_socket_path, default_daemon_spool_path, ensure_daemon_running,
@@ -1338,7 +1338,7 @@ async fn main() -> Result<()> {
                     if wake && resp.get("woken").and_then(Value::as_bool) == Some(false) {
                         eprintln!("note: message delivered, but target session `{}` could not be woken", to);
                     }
-                    println!("{}", serde_json::to_string_pretty(&resp)?);
+                    print_json(&resp)?;
                 }
                 MessageCommands::Inbox { team, session } => {
                     let tid = resolve_team(&mut cfg, team, &api).await?;
@@ -1409,7 +1409,9 @@ async fn main() -> Result<()> {
             let mut seen: HashSet<String> = HashSet::new();
             let mut cursor: Option<String> = None;
             if !once && !json_mode {
-                println!("\x1b[1;36m● Biome Shared Live Context\x1b[0m  \x1b[2m· {} · team {}\x1b[0m", server, &tid.to_string()[..8]);
+                if !write_stdout_line(&format!("\x1b[1;36m● Biome Shared Live Context\x1b[0m  \x1b[2m· {} · team {}\x1b[0m", server, &tid.to_string()[..8]))? {
+                    return Ok(());
+                }
                 let _ = std::io::stdout().flush();
             }
             loop {
@@ -1421,12 +1423,22 @@ async fn main() -> Result<()> {
                             if let Some(c) = val.get("cursor").and_then(Value::as_str) { cursor = Some(c.to_string()); }
                             if once && json_mode { print_json(&val)?; break; }
                             if let Some(items) = val.get("items").and_then(Value::as_array) {
+                                let mut pipe_closed = false;
                                 for item in items {
                                     let id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                                     if !id.is_empty() && !seen.insert(id) { continue; }
-                                    if json_mode { println!("{}", serde_json::to_string(item)?); } else { print_stream_item(item); }
+                                    let ok = if json_mode {
+                                        write_stdout_line(&serde_json::to_string(item)?)?
+                                    } else {
+                                        print_stream_item(item)?
+                                    };
+                                    if !ok {
+                                        pipe_closed = true;
+                                        break;
+                                    }
                                 }
                                 let _ = std::io::stdout().flush();
+                                if pipe_closed { break; }
                             }
                         }
                     }
@@ -1848,7 +1860,7 @@ fn strip_ansi_and_controls(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
-fn print_stream_item(item: &Value) {
+fn print_stream_item(item: &Value) -> Result<bool> {
     let field = |k: &str, d: &'static str| strip_ansi_and_controls(item.get(k).and_then(Value::as_str).unwrap_or(d));
     let hhmmss = field("created_at", "").split('T').nth(1).map(|t| t.chars().take(8).collect::<String>()).unwrap_or_else(|| "00:00:00".to_string());
     let (badge, color) = match item.get("kind").and_then(Value::as_str).unwrap_or("event") {
@@ -1862,11 +1874,12 @@ fn print_stream_item(item: &Value) {
         _ => ("EVENT  ", "\x1b[33m"),
     };
     let (actor, title, summary) = (field("actor", ""), field("title", ""), field("summary", ""));
-    if summary.is_empty() {
-        println!("\x1b[2m{}\x1b[0m  {}{}\x1b[0m  \x1b[1m{}\x1b[0m  ·  {}", hhmmss, color, badge, actor, title);
+    let line = if summary.is_empty() {
+        format!("\x1b[2m{}\x1b[0m  {}{}\x1b[0m  \x1b[1m{}\x1b[0m  ·  {}", hhmmss, color, badge, actor, title)
     } else {
-        println!("\x1b[2m{}\x1b[0m  {}{}\x1b[0m  \x1b[1m{}\x1b[0m  ·  {} — {}", hhmmss, color, badge, actor, title, summary);
-    }
+        format!("\x1b[2m{}\x1b[0m  {}{}\x1b[0m  \x1b[1m{}\x1b[0m  ·  {} — {}", hhmmss, color, badge, actor, title, summary)
+    };
+    write_stdout_line(&line)
 }
 
 async fn upload_message_attachments(api: &Api, team_id: Uuid, title: &str, files: &[PathBuf]) -> Result<Value> {

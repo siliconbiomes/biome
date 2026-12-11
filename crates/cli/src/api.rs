@@ -92,6 +92,16 @@ pub async fn check_resp_ctx(resp: Response, ctx: &str) -> Result<Response> {
     Ok(resp)
 }
 
+pub fn write_stdout_line(s: &str) -> Result<bool> {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    match out.write_all(s.as_bytes()).and_then(|()| out.write_all(b"\n")) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub async fn print_json_response(resp: Response) -> Result<()> {
     let status = resp.status();
     let text = resp.text().await?;
@@ -99,13 +109,17 @@ pub async fn print_json_response(resp: Response) -> Result<()> {
         bail!("HTTP {}: {}", status, text);
     }
     match serde_json::from_str::<Value>(&text) {
-        Ok(val) => println!("{}", serde_json::to_string_pretty(&val)?),
-        Err(_) => println!("{}", text),
+        Ok(val) => {
+            let _ = write_stdout_line(&serde_json::to_string_pretty(&val)?)?;
+        }
+        Err(_) => {
+            let _ = write_stdout_line(&text)?;
+        }
     }
     Ok(())
 }
 
 pub fn print_json<T: Serialize + ?Sized>(val: &T) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(val)?);
+    let _ = write_stdout_line(&serde_json::to_string_pretty(val)?)?;
     Ok(())
 }
