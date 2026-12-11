@@ -52,7 +52,9 @@ bio note write --title "Trial extended to 30 days" --message "Update billing and
 
 Ask your agent to add triggers that route events, spawn background workers in your preferred harness (`Antigravity`, `Claude Code`, `Codex`, `Pi`, `OpenCode`, or a custom CLI), and alert you via phone, Slack, Discord, or webhooks when a job finishes or needs attention.
 
-> `When CI fails on main, spawn a background worker in a new worktree to fix it and open a Draft PR. Notify my phone and Slack when it finishes.`
+![CI failure spawning a Biome background worker and sending a live ntfy.sh phone push](assets/ci-worker-demo.gif)
+
+> `When CI fails on main, spawn a background worker to fix it and notify my phone when it finishes.`
 
 Connect notification channels in one command (endpoint URLs are stored encrypted):
 
@@ -77,17 +79,46 @@ Ask your agent to plug in any source or harness — `incident.io`, Linear, Sentr
 
 ---
 
-## Quick Start
+## Quick Start (2 minutes, zero webhooks needed)
 
-Install the prebuilt `bio` binary and run the setup wizard (macOS & Linux):
+Install the prebuilt single binary and press **Enter** on **Quick start locally** (macOS & Linux):
 
 ```sh
 curl -fsSL https://biomes.dev/install.sh | sh
 ```
 
-Setup installs native hooks for your agents and starts the background sync daemon automatically (`bio daemon status`, `bio daemon stop`, `bio daemon start`).
+Quick start boots a private local Biome server + background daemon, embeds `bge-small-en-v1.5` for local semantic search, and installs native plugins for your detected agents (`Antigravity`, `Claude Code`, `Codex`, `Pi`, `OpenCode`).
 
-*(Run `bio stream` anytime in a terminal to tail live activity across sessions and connected providers.)*
+Try it right away without wiring GitHub or Slack:
+
+```sh
+# 1. Store a decision and supersede stale context
+NOTE_ID=$(bio note write --title "Pricing Policy" --message "Free trial is 14 days." | jq -r .note.id)
+bio note write --supersedes "$NOTE_ID" --title "Pricing Update" --message "Free trial extended to 30 days."
+
+# 2. Semantic search automatically returns the latest truth
+bio search "free trial length"
+
+# 3. See active agent sessions and message one directly (with files or --wake)
+bio team active
+bio message send --to <session-key> --attach ./schema.json --wake --message "Schema updated — please sync the UI."
+
+# 4. Watch live events, notes, messages, and worker runs in real time
+bio stream
+```
+
+*(Run `bio setup --custom` anytime to pick specific models, connect GitHub/GitLab/Slack, or configure phone/Slack/Discord alerts.)*
+
+---
+
+## How is Biome different?
+
+| Tool | What it does well | What Biome adds |
+| --- | --- | --- |
+| **`CLAUDE.md` / rules files** | Static repo conventions checked into git | Live events, decisions, and mid-turn updates that change while agents are working |
+| **MCP memory servers** | Passive key-value or RAG lookup when an agent remembers to call a tool | Active mid-turn injection via native harness hooks, automatic `--supersedes`, and cross-session messaging |
+| **Single-harness orchestrators** | Spawning subagents inside one vendor's CLI | Connects heterogeneous sessions (`Claude Code`, `Codex`, `Antigravity`, `Pi`, `OpenCode`, custom YAML) in one shared context plane |
+| **CI bots / GitHub Actions** | Stateless one-off PR jobs | Local-first triggers (`CoordinatorRule` YAML) that spawn workers in your preferred harness and ping your phone via `ntfy.sh`, Slack, or Discord |
 
 ---
 
