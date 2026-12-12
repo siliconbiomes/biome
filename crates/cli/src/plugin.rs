@@ -180,7 +180,7 @@ pub async fn run_plugin_hook(
         });
     }
 
-    if event == "post-tool-use" || event == "pre-invocation" {
+    if event == "post-tool-use" || event == "pre-invocation" || event == "post-invocation" {
         if harness == "antigravity" && event == "post-tool-use" {
             return Ok(PluginHookOutput {
                 details: json!({ "harness": harness, "event": event, "deferred_to": "pre-invocation" }),
@@ -191,7 +191,7 @@ pub async fn run_plugin_hook(
     }
 
     if event != "turn-end" {
-        bail!("unsupported hook event `{}` (expected `session-start`, `post-tool-use`, `pre-invocation`, or `turn-end`)", event);
+        bail!("unsupported hook event `{}` (expected `session-start`, `post-tool-use`, `pre-invocation`, `post-invocation`, or `turn-end`)", event);
     }
 
     let session_key = extract_session_key(&payload).unwrap_or_else(|| format!("{}-{}", harness, Uuid::new_v4()));
@@ -309,6 +309,7 @@ async fn poll_incoming_updates(
         let hook_event_name = match (harness, event) {
             ("claude-code", "pre-invocation") => "UserPromptSubmit",
             (_, "pre-invocation") => "PreInvocation",
+            (_, "post-invocation") => "PostInvocation",
             _ => "PostToolUse",
         };
         format_context_injection(harness, hook_event_name, &rendered, notice.as_ref())
@@ -470,14 +471,34 @@ fn build_visual_notice(inbox_messages: &[Value], team_events: &[Value]) -> Optio
         .take(shown)
         .map(|i| format!("{}: {}", i.label, i.detail))
         .collect();
-    let md_parts: Vec<String> = items
-        .iter()
-        .take(shown)
-        .map(|i| format!("**{}:** {}", i.label, escape_visual_markdown(&i.detail)))
-        .collect();
     let suffix = if extra > 0 { format!(" (+{} more)", extra) } else { String::new() };
     let plain = format!("{}{}", plain_parts.join("; "), suffix);
-    let markdown = format!("{}{}", md_parts.join("\n"), suffix);
+    let has_diff_outcome = items.iter().take(shown).any(|i| matches!(i.variant, "success" | "error"));
+    let markdown = if has_diff_outcome {
+        let mut diff_lines: Vec<String> = items
+            .iter()
+            .take(shown)
+            .map(|i| {
+                let prefix = match i.variant {
+                    "success" => "+ ",
+                    "error" => "- ",
+                    _ => "  ",
+                };
+                format!("{}{}: {}", prefix, i.label, i.detail.replace('`', "'"))
+            })
+            .collect();
+        if extra > 0 {
+            diff_lines.push(format!("  (+{} more)", extra));
+        }
+        format!("```diff\n{}\n```", diff_lines.join("\n"))
+    } else {
+        let md_parts: Vec<String> = items
+            .iter()
+            .take(shown)
+            .map(|i| format!("**{}:** {}", i.label, escape_visual_markdown(&i.detail)))
+            .collect();
+        format!("{}{}", md_parts.join("\n"), suffix)
+    };
     let first = &items[0];
     let status = if items.len() > 1 {
         format!("{}: {} (+{})", first.label, first.short_detail, items.len() - 1)
@@ -584,6 +605,7 @@ Use the `bio` CLI to collaborate with teammates and other agent sessions:\n\
 Proactive peer coordination:\n\
 - Whenever you make a breaking or contract-affecting change (renaming API fields, changing response schemas, modifying shared endpoints/interfaces, or updating shared configs), check `bio team active` (and any active peer sessions listed above). If another active session is working on a consumer or related workspace, proactively notify it with `bio message send --to <session_key> --message \"<what changed>\" [--attach ./path]` so it stays aligned.\n\
 - When a peer agent messages you via Biome, apply relevant changes and reply on the thread (`bio thread reply --thread <id> --message \"<confirmation>\"`) once verified.\n\
+- When [Biome Incoming Updates] includes a background worker completion or failure (`coordinator.session.completed` / `coordinator.session.failed`), append a 1-line fenced `diff` block at the end of your reply (`+ Biome worker completed: <title>` for success, `- Biome worker failed: <title>` for failure) so it renders in green/red and stays visible in scrollback.\n\
 Incoming team events and messages routed to this session are automatically delivered to you between tool steps.",
         session_key, team_hint, peers_block
     )
@@ -905,9 +927,13 @@ fn format_incoming_updates(inbox_messages: &[Value], team_events: &[Value]) -> S
     }
     if !team_events.is_empty() {
         let _ = push_bounded("New team events:".to_string());
+        let mut has_worker_outcome = false;
         for ev in team_events {
             let provider = sanitize_prompt_line(ev.get("provider_slug").and_then(Value::as_str).unwrap_or("provider"), 64);
             let event_type = sanitize_prompt_line(ev.get("event_type").and_then(Value::as_str).unwrap_or("event"), 96);
+            if matches!(event_type.as_str(), "coordinator.session.completed" | "coordinator.session.failed") {
+                has_worker_outcome = true;
+            }
             let title = sanitize_prompt_line(ev.get("title").and_then(Value::as_str).unwrap_or(""), 240);
             let summary = sanitize_prompt_line(ev.get("summary").and_then(Value::as_str).unwrap_or(""), 1_000);
             let line = if summary.is_empty() {
@@ -916,6 +942,9 @@ fn format_incoming_updates(inbox_messages: &[Value], team_events: &[Value]) -> S
                 format!("- [{} / {}] {}: {}", provider, event_type, title, summary)
             };
             if !push_bounded(line) { break; }
+        }
+        if has_worker_outcome {
+            let _ = push_bounded("Append a 1-line fenced `diff` block at the end of your reply (`+ Biome worker completed: <title>` for success, `- Biome worker failed: <title>` for failure) so it renders in green/red in scrollback.".to_string());
         }
     }
     lines.join("\n")

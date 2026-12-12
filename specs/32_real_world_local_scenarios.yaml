@@ -300,8 +300,26 @@ cases:
             "hookEventName": "PreInvocation"
           }
         assert:
-          - 'body.injectSteps[0].systemMessage.metadata.user_markdown contains "**Biome worker completed:** Fix Sentry: KeyError in checkout worker"'
+          - 'body.injectSteps[0].systemMessage.metadata.user_markdown contains "```diff"'
+          - 'body.injectSteps[0].systemMessage.metadata.user_markdown contains "+ Biome worker completed: Fix Sentry: KeyError in checkout worker"'
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "+ Biome worker completed: <title>"'
           - '!(body.injectSteps[0].systemMessage.metadata.user_markdown contains "Biome worker started")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "post-invocation"
+        stdin: |
+          {
+            "conversationId": "vis-agy-32",
+            "hookEventName": "PostInvocation"
+          }
+        assert:
+          - '!(stdout contains "injectSteps")'
 
       - step: cli
         env:

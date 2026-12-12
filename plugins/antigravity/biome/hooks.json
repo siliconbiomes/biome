@@ -13,6 +13,13 @@
         "command": "bio plugin hook antigravity pre-invocation",
         "timeout": 10
       }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "bio plugin hook antigravity post-invocation",
+        "timeout": 10
+      }
     ]
   }
 }
