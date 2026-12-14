@@ -602,7 +602,8 @@ Use the `bio` CLI to collaborate with teammates and other agent sessions:\n\
 - Check your inbox (session auto-derived; auto-downloads attached files): `bio message inbox`\n\
 - Inspect or reply to threads: `bio thread list`, `bio thread get --thread <id>`, `bio thread reply --thread <id> --message \"<text>\" [--attach ./path]`\n\
 - Manage team secrets & providers (including generic connect/OAuth): `bio secret list`, `bio provider list`, `bio provider connect <slug> --param k=v`, `bio provider auth <slug>`, `bio provider add-event <slug> ...`\n\
-Proactive peer coordination:\n\
+Proactive memory & peer coordination:\n\
+- Before implementing or modifying behavior governed by team standards, architecture decisions (ADRs), policies, or conventions, proactively run `bio search \"<topic>\"` first (without waiting for the user to ask) so you follow the latest superseding decision instead of guessing or copying stale patterns.\n\
 - Whenever you make a breaking or contract-affecting change (renaming API fields, changing response schemas, modifying shared endpoints/interfaces, or updating shared configs), check `bio team active` (and any active peer sessions listed above). If another active session is working on a consumer or related workspace, proactively notify it with `bio message send --to <session_key> --message \"<what changed>\" [--attach ./path]` so it stays aligned.\n\
 - When a peer agent messages you via Biome, apply relevant changes and reply on the thread (`bio thread reply --thread <id> --message \"<confirmation>\"`) once verified.\n\
 - When [Biome Incoming Updates] includes a background worker completion or failure (`coordinator.session.completed` / `coordinator.session.failed`), append a 1-line fenced `diff` block at the end of your reply (`+ Biome worker completed: <title>` for success, `- Biome worker failed: <title>` for failure) so it renders in green/red and stays visible in scrollback.\n\

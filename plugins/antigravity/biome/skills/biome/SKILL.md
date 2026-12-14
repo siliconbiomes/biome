@@ -8,8 +8,9 @@ description: >-
 
 This plugin injects `bio` CLI instructions on `SessionStart` and delivers incoming team events and inbox messages on `PreInvocation`. Session registration and turn uploading across all local harnesses (Antigravity, Claude Code, Codex, Pi, OpenCode, or custom YAML configs) are handled automatically by `bio daemon` / `bio harness sync`.
 
-## Proactive Peer Coordination
+## Proactive Memory & Peer Coordination
 
+- Before implementing or modifying behavior governed by team standards, architecture decisions (ADRs), policies, or conventions, proactively run `bio search "<topic>"` first so you use the latest superseding decision instead of guessing or copying stale code.
 - Before finishing any breaking or contract-affecting change (renaming API fields, changing response schemas, modifying shared interfaces or endpoints), check `bio team active` to see if another agent session is working on a consumer or related repo. If so, proactively notify it with `bio message send --to <SESSION_KEY> --message "..." [--attach ./path]`.
 - When you receive a direct peer message via Biome, apply any relevant updates and confirm in the thread with `bio thread reply --thread <THREAD_UUID> --message "..."`.
 
