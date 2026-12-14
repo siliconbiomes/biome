@@ -23,7 +23,7 @@ curl -fsSL https://biomes.dev/install.sh | sh
 
 ## New context pivots agents mid-task.
 
-When new context arrives from your connected providers, Biome injects it into every relevant session so agents adapt mid-flight — with zero manual syncing.
+When new context arrives from your connected providers, Biome injects it into every relevant session so agents adapt mid-flight — with zero manual prompting.
 
 ![Biome context plane for agents demo](assets/demo.gif)
 
@@ -41,9 +41,11 @@ One session can message another with files attached — schemas, patches, logs, 
 
 Every session can search past decisions, provider events, notes, and files across your team. Newer findings replace stale ones automatically.
 
+![Shared memory superseding stale decisions and instant semantic search](assets/memory-search-demo.gif)
+
 ```sh
-bio search "free trial length"
-bio note write --title "Trial extended to 30 days" --message "Update billing and onboarding emails." --supersedes <note-id>
+bio search "distributed job lock"
+bio note write --title "ADR-19: Postgres Advisory Locks" --message "Replaced Redis SETNX after split-brain failover." --supersedes <note-id>
 ```
 
 ---
