@@ -159,6 +159,21 @@ async fn post_session_sync(
     Ok(())
 }
 
+fn is_internal_biome_llm_transcript(extracted: &ExtractedTranscript) -> bool {
+    if extracted.cwd.as_deref().is_some_and(|c| c.contains("biome-cli-cwd-")) {
+        return true;
+    }
+    extracted.turns.iter().any(|t| {
+        if t.cwd.as_deref().is_some_and(|c| c.contains("biome-cli-cwd-")) {
+            return true;
+        }
+        t.prompt.as_deref().is_some_and(|p| {
+            p.contains("You are a concise Biome Scribe")
+                || p.contains("You are the Biome Coordinator Decider")
+        })
+    })
+}
+
 pub async fn sync_harnesses_once(
     http: &reqwest::Client,
     server: &str,
@@ -193,11 +208,49 @@ pub async fn sync_harnesses_once(
             }
             let Ok(raw) = read_transcript_file_safe(&file_path, MAX_TRANSCRIPT_BYTES) else { continue };
             let Ok(extracted) = h.spec.extract_turns(&file_path, &raw) else { continue };
+            if is_internal_biome_llm_transcript(&extracted) {
+                let latest_turn = extracted.turns.iter().map(|t| t.turn_number).max().unwrap_or(0);
+                report.skipped_turns += extracted.turns.len();
+                state.files.insert(key.clone(), FileCursor {
+                    last_turn_number: latest_turn,
+                    last_file_len: file_len,
+                    session_key: extracted.session_key.clone(),
+                    harness: extracted.harness_slug.clone(),
+                    session_registered: true,
+                });
+                continue;
+            }
 
             let prev = state.files.get(&key);
             let prev_last_turn = prev.map(|c| c.last_turn_number).unwrap_or(0);
             let mut session_registered = prev.is_some_and(|c| c.session_registered);
             let (mut max_synced, mut uploaded_for_file) = (prev_last_turn, 0usize);
+            const INITIAL_TAIL_TURNS: usize = 5;
+            const INITIAL_MAX_FILE_AGE_SECS: u64 = 86_400;
+            let file_is_stale_on_init = prev.is_none()
+                && meta
+                    .modified()
+                    .ok()
+                    .and_then(|m| std::time::SystemTime::now().duration_since(m).ok())
+                    .is_some_and(|age| age.as_secs() > INITIAL_MAX_FILE_AGE_SECS);
+            if file_is_stale_on_init {
+                let latest_turn = extracted.turns.iter().map(|t| t.turn_number).max().unwrap_or(0);
+                report.skipped_turns += extracted.turns.len();
+                state.files.insert(key.clone(), FileCursor {
+                    last_turn_number: latest_turn,
+                    last_file_len: file_len,
+                    session_key: extracted.session_key.clone(),
+                    harness: extracted.harness_slug.clone(),
+                    session_registered: true,
+                });
+                continue;
+            }
+            let min_turn_to_sync = if prev.is_none() && extracted.turns.len() > INITIAL_TAIL_TURNS {
+                let tail_start = extracted.turns.len() - INITIAL_TAIL_TURNS;
+                extracted.turns[tail_start].turn_number.saturating_sub(1)
+            } else {
+                prev_last_turn
+            };
             let session_meta = serde_json::json!({
                 "model": extracted.model, "cwd": extracted.cwd, "transcript_path": key, "source": "harness_watcher",
             });
@@ -218,7 +271,11 @@ pub async fn sync_harnesses_once(
             }
 
             for turn in &extracted.turns {
-                if turn.turn_number <= prev_last_turn { report.skipped_turns += 1; continue; }
+                if turn.turn_number <= min_turn_to_sync {
+                    max_synced = max_synced.max(turn.turn_number);
+                    report.skipped_turns += 1;
+                    continue;
+                }
                 let req_body = SyncSessionTurnRequest {
                     team_ids: team_ids.to_vec(), session_key: extracted.session_key.clone(),
                     agent_name: extracted.agent_name.clone(), harness: extracted.harness_slug.clone(),

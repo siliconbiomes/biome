@@ -2027,10 +2027,6 @@ async fn ingest_provider_webhook(
         }
     }
 
-    if !ingested_events.is_empty() && state.config.local_data_dir.is_some() {
-        let _ = crate::drain_pubsub_once(&state, 25).await;
-    }
-
     if ingested_events.is_empty() && !duplicate_events.is_empty() {
         return Ok((
             StatusCode::OK,

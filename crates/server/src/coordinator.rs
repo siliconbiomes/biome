@@ -1419,9 +1419,11 @@ fn spawn_local_child_waiter(
             ingested_at: finished_at,
         };
         let _ = state.metadata.create_event(done_event.clone()).await;
-        let _ = crate::publish_event_envelope(&state, &state.config.pubsub_topic, done_event, done_meta).await;
         if state.config.local_data_dir.is_some() {
-            let _ = crate::drain_pubsub_once(&state, 25).await;
+            let envelope = biome_core::PubSubEventEnvelope { event: done_event, payload: done_meta };
+            let _ = crate::hooks::process_event_pipeline(&state, &envelope).await;
+        } else {
+            let _ = crate::publish_event_envelope(&state, &state.config.pubsub_topic, done_event, done_meta).await;
         }
     });
 }

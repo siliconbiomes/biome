@@ -910,7 +910,15 @@ pub(crate) async fn ingest_normalized_provider_event(
     if !state.config.async_webhook_embedding {
         let _ = index_event_embedding(state, &event).await;
     }
-    let pubsub_msg_id = publish_event_envelope(state, &effective_topic, event.clone(), payload).await?;
+    let pubsub_msg_id = if state.config.local_data_dir.is_some() {
+        let envelope = PubSubEventEnvelope { event: event.clone(), payload };
+        if let Err(e) = crate::hooks::process_event_pipeline(state, &envelope).await {
+            error!(event_id = %event.id, error = %e, "inline local event pipeline failed");
+        }
+        format!("local-{}", event.id)
+    } else {
+        publish_event_envelope(state, &effective_topic, event.clone(), payload).await?
+    };
     Ok(ProviderIngestOutcome::Ingested { event, topic: effective_topic, pubsub_msg_id })
 }
 
@@ -1110,7 +1118,7 @@ pub fn spawn_background_workers(state: Arc<AppState>) {
         tokio::spawn(async move {
             info!("starting Pub/Sub pull hook worker on subscription `{}`", st.config.pubsub_subscription);
             loop {
-                match drain_pubsub_once(&st, 25).await {
+                match drain_pubsub_once(&st, 4).await {
                     Ok(0) => tokio::time::sleep(Duration::from_millis(250)).await,
                     Ok(_) => {}
                     Err(e) => {

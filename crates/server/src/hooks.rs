@@ -359,7 +359,7 @@ pub async fn process_event_pipeline(
     state: &Arc<AppState>,
     envelope: &PubSubEventEnvelope,
 ) -> BiomeResult<(usize, bool, usize)> {
-    if envelope.event.source_kind == "provider" {
+    if envelope.event.source_kind == "provider" && state.config.async_webhook_embedding {
         if let Err(e) = index_event_embedding(state, &envelope.event).await {
             error!(event_id = %envelope.event.id, error = %e, "event embedding indexing failed; continuing pipeline");
         }
@@ -402,7 +402,7 @@ pub async fn drain_pubsub_once(state: &Arc<AppState>, max_messages: usize) -> Bi
         return Ok(0);
     }
 
-    let mut ack_ids = Vec::with_capacity(msgs.len());
+    let mut processed = 0usize;
     for msg in &msgs {
         match serde_json::from_slice::<PubSubEventEnvelope>(&msg.data) {
             Ok(envelope) => {
@@ -412,10 +412,12 @@ pub async fn drain_pubsub_once(state: &Arc<AppState>, max_messages: usize) -> Bi
             }
             Err(e) => warn!("dropping malformed Pub/Sub message {}: {}", msg.message_id, e),
         }
-        ack_ids.push(msg.ack_id.clone());
+        if let Err(e) = state.pubsub.ack(sub, std::slice::from_ref(&msg.ack_id)).await {
+            warn!("failed acking Pub/Sub message {}: {}", msg.message_id, e);
+        }
+        processed += 1;
     }
 
-    state.pubsub.ack(sub, &ack_ids).await?;
-    info!("processed and acked {} Pub/Sub messages", ack_ids.len());
-    Ok(ack_ids.len())
+    info!("processed and acked {} Pub/Sub messages", processed);
+    Ok(processed)
 }

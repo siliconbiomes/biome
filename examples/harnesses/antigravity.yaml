@@ -27,7 +27,7 @@ spec:
     args: ["--conversation", "{{ session_key }}", "--prompt", "{{ prompt }}"]
   complete:
     command: agy
-    args: ["--output-format", "text", "--sandbox", "--mode", "plan", "--disable-slash-commands", "--print-timeout", "40s"]
+    args: ["--output-format", "text", "--sandbox", "--disable-slash-commands", "--print-timeout", "90s"]
     modelArgs: ["--model", "{{ model_base }}"]
     effortArgs: ["--effort", "{{ effort }}"]
     tailArgs: ["-p", "{{ combined_prompt }}"]
