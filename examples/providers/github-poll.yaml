@@ -23,7 +23,7 @@ spec:
     params:
       repo:
         required: true
-        description: "GitHub repository in owner/repo format (e.g. siliconbiomes/biome)"
+        description: "GitHub repo(s) in owner/repo format (comma-separated for multiple, e.g. siliconbiomes/biome,siliconbiomes/biome-dev)"
     token:
       secretRef: GITHUB_TOKEN
       envVar: GITHUB_TOKEN

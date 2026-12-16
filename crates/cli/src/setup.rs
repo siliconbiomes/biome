@@ -120,6 +120,60 @@ pub fn detect_git_github_repo(dir: &Path) -> Option<String> {
     None
 }
 
+pub fn detect_nearby_github_repos(dir: &Path) -> Vec<String> {
+    let mut repos: Vec<String> = Vec::new();
+    if let Some(r) = detect_git_github_repo(dir) {
+        repos.push(r);
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return repos;
+    };
+    let mut child_repos: Vec<String> = Vec::new();
+    for entry in entries.flatten().take(32) {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') || matches!(name_str.as_ref(), "node_modules" | "target" | "dist" | "build" | "vendor") {
+            continue;
+        }
+        let path = entry.path();
+        let git_cfg = path.join(".git").join("config");
+        if !git_cfg.is_file() {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(&git_cfg) {
+            for line in text.lines() {
+                if let Some(rest) = line.trim().strip_prefix("url") {
+                    let raw = rest.trim_start().strip_prefix('=').map(str::trim).unwrap_or("");
+                    if let Some(repo) = extract_github_owner_repo(raw) {
+                        if !repos.contains(&repo) && !child_repos.contains(&repo) {
+                            child_repos.push(repo);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if repos.len() + child_repos.len() >= 8 {
+            break;
+        }
+    }
+    child_repos.sort();
+    repos.extend(child_repos);
+    repos.truncate(8);
+    repos
+}
+
+fn has_github_cli_or_token() -> bool {
+    if std::env::var("GITHUB_TOKEN").ok().is_some_and(|v| !v.trim().is_empty()) {
+        return true;
+    }
+    std::process::Command::new("gh")
+        .args(["auth", "token"])
+        .output()
+        .ok()
+        .is_some_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+}
+
 fn extract_github_owner_repo(raw: &str) -> Option<String> {
     let stripped = raw
         .strip_prefix("https://github.com/")
@@ -290,6 +344,7 @@ fn binary_in_path(name: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WizardStep {
     ModeSelect,
+    QuickStartGithub,
     ServerAndAuth,
     TeamChoice,
     AiModels,
@@ -371,6 +426,9 @@ pub struct WizardApp {
     pub skipped_providers_step: bool,
     pub provider_cursor: usize,
     pub github_repo_input: String,
+    pub quick_github_repos: Vec<(String, bool)>,
+    pub quick_github_cursor: usize,
+    pub quick_github_editing: bool,
     pub slack_signing_secret_input: String,
     pub connect_field: usize,
     pub skipped_provider_connect_step: bool,
@@ -394,7 +452,14 @@ impl WizardApp {
         let suggested_team_name = suggest_team_name_from_email(&user_email);
         let suggested_team_slug = slugify_team_name(&suggested_team_name);
         let editing_server_url = server_url.trim().is_empty();
-        let detected_repo = std::env::current_dir().ok().and_then(|d| detect_git_github_repo(&d)).unwrap_or_default();
+        let nearby_repos = std::env::current_dir().ok().map(|d| detect_nearby_github_repos(&d)).unwrap_or_default();
+        let detected_repo = nearby_repos.first().cloned().unwrap_or_default();
+        let quick_github_repos: Vec<(String, bool)> = nearby_repos
+            .into_iter()
+            .enumerate()
+            .map(|(idx, r)| (r, idx == 0))
+            .collect();
+        let quick_github_editing = quick_github_repos.is_empty();
         let providers = &biome_core::model_defaults_catalog().providers;
         let model_provider_connections: Vec<ModelProviderConnection> = providers
             .iter()
@@ -428,7 +493,8 @@ impl WizardApp {
             local_use_api_keys: false, detected_cli_harnesses, selected_local_cli_harness: None,
             skipped_ai_models_step: false, install_github_provider: true, install_gitlab_provider: false,
             install_slack_provider: false, skipped_providers_step: false, provider_cursor: 0,
-            github_repo_input: detected_repo, slack_signing_secret_input: String::new(), connect_field: 0,
+            github_repo_input: detected_repo, quick_github_repos, quick_github_cursor: 0, quick_github_editing,
+            slack_signing_secret_input: String::new(), connect_field: 0,
             skipped_provider_connect_step: false, notify_cursor: 0, notify_editing_url: false,
             notify_channel: None, notify_url_input: String::new(), agents, agent_cursor: 0, preferred_harness,
             worker_model_input: String::new(),
@@ -1123,6 +1189,7 @@ fn mask_secret(val: &str) -> String {
 fn render_prompt_lines(app: &WizardApp) -> Vec<PromptLine> {
     let mut lines = match app.step {
         WizardStep::ModeSelect => render_mode_lines(app),
+        WizardStep::QuickStartGithub => render_quick_github_lines(app),
         WizardStep::ServerAndAuth => render_auth_lines(app),
         WizardStep::TeamChoice => render_team_lines(app),
         WizardStep::AiModels => render_ai_models_lines(app),
@@ -1138,6 +1205,10 @@ fn render_prompt_lines(app: &WizardApp) -> Vec<PromptLine> {
     } else {
         let hint = match app.step {
             WizardStep::ModeSelect => "↑/↓ or 1/2/3 choose · Enter continue · Esc quit",
+            WizardStep::QuickStartGithub if app.quick_github_editing => {
+                "Type owner/repo (comma-separated, blank skips) · Enter continue · Esc skip"
+            }
+            WizardStep::QuickStartGithub => "Space toggle · y/Enter connect selected · e edit/add repos · n/Esc skip",
             WizardStep::ServerAndAuth if app.editing_server_url => "Type or paste server URL · Enter connect · Esc cancel",
             WizardStep::ServerAndAuth => match app.auth_method {
                 AuthMethod::UseExistingSession | AuthMethod::GoogleBrowser => "↑/↓ choose · e change server · Enter continue · Esc back",
@@ -1202,6 +1273,41 @@ fn render_mode_lines(app: &WizardApp) -> Vec<PromptLine> {
     for (mode, title, desc) in options {
         lines.push(radio_line(app.mode == *mode, *title));
         lines.push(PromptLine::rail(vec![span("  ", PromptTone::Default), span(*desc, PromptTone::Dim)]));
+    }
+    lines
+}
+
+fn render_quick_github_lines(app: &WizardApp) -> Vec<PromptLine> {
+    let mut lines = vec![step_heading("Connect GitHub repos? (local polling via gh — no webhooks needed)")];
+    if app.quick_github_editing {
+        if app.quick_github_repos.is_empty() {
+            lines.push(PromptLine::rail_text("No local git repos detected in this directory.", PromptTone::Dim));
+        }
+        let mut row = vec![
+            span("GitHub repo(s): ", PromptTone::YellowBold),
+            span(format!("{}_", app.github_repo_input), PromptTone::Default),
+        ];
+        if app.github_repo_input.trim().is_empty() {
+            row.push(span("  (e.g. org/api, org/web — leave blank to skip)", PromptTone::Dim));
+        }
+        lines.push(PromptLine::rail(row));
+        return lines;
+    }
+    if app.quick_github_repos.len() == 1 {
+        let (repo, selected) = &app.quick_github_repos[0];
+        lines.push(PromptLine::rail(vec![
+            span("Detected repo: ", PromptTone::Dim),
+            span(repo.clone(), PromptTone::GreenBold),
+        ]));
+        lines.push(PromptLine::rail_blank());
+        lines.push(radio_line(*selected, format!("Yes — connect {}", repo)));
+        lines.push(radio_line(!*selected, "No — skip for now"));
+    } else {
+        lines.push(PromptLine::rail_text("Detected nearby git repos (one provider polls all selected):", PromptTone::Dim));
+        lines.push(PromptLine::rail_blank());
+        for (i, (repo, selected)) in app.quick_github_repos.iter().enumerate() {
+            lines.push(checkbox_line(*selected, i == app.quick_github_cursor, repo));
+        }
     }
     lines
 }
@@ -1939,7 +2045,12 @@ async fn run_interactive_tui(opts: SetupOptions) -> Result<SetupResult> {
         let _ = renderer.commit("Mode", "Quick start locally");
         if let Some(ref msg) = app.status_message { let _ = renderer.print_status(msg); }
         app.apply_local_quick_start_defaults();
-        if finish_tui_setup(&mut renderer, &mut app, &opts, &cfg_path).await? {
+        if opts.install_github_provider && has_github_cli_or_token() {
+            app.step = WizardStep::QuickStartGithub;
+            if app.quick_github_repos.is_empty() {
+                app.github_repo_input.clear();
+            }
+        } else if finish_tui_setup(&mut renderer, &mut app, &opts, &cfg_path).await? {
             drop(_raw_guard);
             return app.result.ok_or_else(|| anyhow::anyhow!("setup exited before completion"));
         }
@@ -2383,6 +2494,7 @@ fn active_connect_buf(app: &mut WizardApp) -> Option<&mut String> {
 fn apply_paste_event(app: &mut WizardApp, text: &str) {
     if text.is_empty() { return; }
     match app.step {
+        WizardStep::QuickStartGithub if app.quick_github_editing => app.github_repo_input.push_str(text),
         WizardStep::ServerAndAuth if app.editing_server_url => app.server_url.push_str(text),
         WizardStep::ServerAndAuth if matches!(app.auth_method, AuthMethod::PasteToken | AuthMethod::DevEmail) => app.auth_input.push_str(text),
         WizardStep::TeamChoice if app.create_new_team => {
@@ -2480,7 +2592,12 @@ async fn run_tui_loop(
                                         renderer.print_status(msg)?;
                                     }
                                     app.apply_local_quick_start_defaults();
-                                    if finish_tui_setup(renderer, app, opts, cfg_path).await? {
+                                    if opts.install_github_provider && has_github_cli_or_token() {
+                                        app.step = WizardStep::QuickStartGithub;
+                                        if app.quick_github_repos.is_empty() {
+                                            app.github_repo_input.clear();
+                                        }
+                                    } else if finish_tui_setup(renderer, app, opts, cfg_path).await? {
                                         return Ok(());
                                     }
                                 }
@@ -2517,6 +2634,114 @@ async fn run_tui_loop(
                                 app.step = WizardStep::ServerAndAuth;
                             }
                         },
+                        _ => {}
+                    },
+
+                    WizardStep::QuickStartGithub if app.quick_github_editing => match key.code {
+                        KeyCode::Esc => {
+                            app.install_github_provider = false;
+                            app.github_repo_input.clear();
+                            renderer.commit("GitHub", "Skipped")?;
+                            if finish_tui_setup(renderer, app, opts, cfg_path).await? {
+                                return Ok(());
+                            }
+                        }
+                        KeyCode::Backspace => { app.github_repo_input.pop(); }
+                        KeyCode::Enter => {
+                            let repos = app.github_repo_input.trim().to_string();
+                            if repos.is_empty() {
+                                app.install_github_provider = false;
+                                renderer.commit("GitHub", "Skipped")?;
+                            } else {
+                                app.install_github_provider = true;
+                                app.github_repo_input = repos.clone();
+                                renderer.commit("GitHub", &repos)?;
+                            }
+                            if finish_tui_setup(renderer, app, opts, cfg_path).await? {
+                                return Ok(());
+                            }
+                        }
+                        KeyCode::Char(c) if plain => app.github_repo_input.push(c),
+                        _ => {}
+                    },
+
+                    WizardStep::QuickStartGithub => match key.code {
+                        KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                            app.install_github_provider = false;
+                            app.github_repo_input.clear();
+                            renderer.commit("GitHub", "Skipped")?;
+                            if finish_tui_setup(renderer, app, opts, cfg_path).await? {
+                                return Ok(());
+                            }
+                        }
+                        KeyCode::Up | KeyCode::Char('k') | KeyCode::Down | KeyCode::Char('j') => {
+                            if app.quick_github_repos.len() == 1 {
+                                app.quick_github_repos[0].1 = !app.quick_github_repos[0].1;
+                            } else if !app.quick_github_repos.is_empty() {
+                                let down = matches!(key.code, KeyCode::Down | KeyCode::Char('j'));
+                                app.quick_github_cursor = wrap_cursor(app.quick_github_cursor, app.quick_github_repos.len(), down);
+                            }
+                        }
+                        KeyCode::Char(' ') => {
+                            if let Some(entry) = app.quick_github_repos.get_mut(app.quick_github_cursor) {
+                                entry.1 = !entry.1;
+                            }
+                        }
+                        KeyCode::Char('e') | KeyCode::Char('E') => {
+                            app.github_repo_input = app
+                                .quick_github_repos
+                                .iter()
+                                .filter(|(_, sel)| *sel)
+                                .map(|(r, _)| r.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            app.quick_github_editing = true;
+                        }
+                        KeyCode::Char('y') | KeyCode::Char('Y') => {
+                            if app.quick_github_repos.len() == 1 {
+                                app.quick_github_repos[0].1 = true;
+                            }
+                            let selected: Vec<String> = app
+                                .quick_github_repos
+                                .iter()
+                                .filter(|(_, sel)| *sel)
+                                .map(|(r, _)| r.clone())
+                                .collect();
+                            if selected.is_empty() {
+                                app.install_github_provider = false;
+                                app.github_repo_input.clear();
+                                renderer.commit("GitHub", "Skipped")?;
+                            } else {
+                                let joined = selected.join(", ");
+                                app.install_github_provider = true;
+                                app.github_repo_input = joined.clone();
+                                renderer.commit("GitHub", &joined)?;
+                            }
+                            if finish_tui_setup(renderer, app, opts, cfg_path).await? {
+                                return Ok(());
+                            }
+                        }
+                        KeyCode::Enter => {
+                            let selected: Vec<String> = app
+                                .quick_github_repos
+                                .iter()
+                                .filter(|(_, sel)| *sel)
+                                .map(|(r, _)| r.clone())
+                                .collect();
+                            if selected.is_empty() {
+                                app.install_github_provider = false;
+                                app.github_repo_input.clear();
+                                renderer.commit("GitHub", "Skipped")?;
+                            } else {
+                                let joined = selected.join(", ");
+                                app.install_github_provider = true;
+                                app.github_repo_input = joined.clone();
+                                renderer.commit("GitHub", &joined)?;
+                            }
+                            if finish_tui_setup(renderer, app, opts, cfg_path).await? {
+                                return Ok(());
+                            }
+                        }
                         _ => {}
                     },
 
@@ -3197,14 +3422,20 @@ async fn update_team_settings_remote(api: &Api, team_id: Uuid, req: &UpdateTeamS
 }
 
 async fn connect_github_repo_remote(api: &Api, team_id: Uuid, provider_slug: &str, repo: &str) -> Result<()> {
-    let gh_token = std::process::Command::new("gh")
-        .args(["auth", "token"])
-        .output()
+    let gh_token = std::env::var("GITHUB_TOKEN")
         .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::process::Command::new("gh")
+                .args(["auth", "token"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
     let mut params = HashMap::new();
     params.insert("repo".to_string(), repo.to_string());
     let resp = api

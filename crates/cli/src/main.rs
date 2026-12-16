@@ -200,6 +200,7 @@ enum ConfigCommands {
         #[arg(long)] max_auto_download_mb: Option<u64>,
         #[arg(long)] preferred_harness: Option<String>,
         #[arg(long)] worker_model: Option<String>,
+        #[arg(long)] worker_permissions: Option<String>,
     },
 }
 
@@ -498,6 +499,7 @@ fn print_config_json(cfg: &CliConfig) -> Result<()> {
         "config_path": CliConfig::config_path(),
         "preferred_harness": cfg.preferred_harness,
         "worker_model": cfg.worker_model,
+        "worker_permissions": cfg.worker_permissions.as_deref().unwrap_or("auto"),
         "worker_skill_sources": cfg.worker_skill_sources,
         "auto_download_attachments": cfg.effective_auto_download_attachments(),
         "inbox_dir": cfg.effective_inbox_dir(),
@@ -1383,7 +1385,7 @@ async fn main() -> Result<()> {
 
         Commands::Config { action } => match action.unwrap_or(ConfigCommands::Show) {
             ConfigCommands::Show => print_config_json(&cfg)?,
-            ConfigCommands::Set { auto_download_attachments, inbox_dir, max_auto_download_mb, preferred_harness, worker_model } => {
+            ConfigCommands::Set { auto_download_attachments, inbox_dir, max_auto_download_mb, preferred_harness, worker_model, worker_permissions } => {
                 if let Some(v) = auto_download_attachments { cfg.auto_download_attachments = Some(v); }
                 if let Some(dir) = inbox_dir { cfg.inbox_dir = Some(dir); }
                 if let Some(mb) = max_auto_download_mb {
@@ -1397,6 +1399,13 @@ async fn main() -> Result<()> {
                 if let Some(m) = worker_model {
                     let trimmed = m.trim().to_string();
                     cfg.worker_model = (!trimmed.is_empty()).then_some(trimmed);
+                }
+                if let Some(p) = worker_permissions {
+                    let norm = p.trim().to_ascii_lowercase();
+                    if !matches!(norm.as_str(), "auto" | "bypass" | "strict") {
+                        bail!("invalid --worker-permissions `{}` (expected `auto`, `bypass`, or `strict`)", p);
+                    }
+                    cfg.worker_permissions = Some(norm);
                 }
                 cfg.save()?;
                 print_config_json(&cfg)?;

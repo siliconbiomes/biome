@@ -3,21 +3,21 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "bio plugin hook antigravity session-start",
+        "command": "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" bio plugin hook antigravity session-start",
         "timeout": 15
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "bio plugin hook antigravity pre-invocation",
+        "command": "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" bio plugin hook antigravity pre-invocation",
         "timeout": 10
       }
     ],
     "PostInvocation": [
       {
         "type": "command",
-        "command": "bio plugin hook antigravity post-invocation",
+        "command": "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" bio plugin hook antigravity post-invocation",
         "timeout": 10
       }
     ]

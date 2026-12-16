@@ -685,7 +685,6 @@ pub async fn poll_single_provider(state: &Arc<AppState>, prov: &ProviderRecord) 
         }
     }
 
-    let tpl_ctx = serde_json::json!({ "secrets": secrets_map, "params": params_map });
     let mut targets: Vec<(&str, &HashMap<String, String>, Option<&str>, Option<&str>)> = Vec::new();
     if !poll_cfg.url.trim().is_empty() {
         targets.push((poll_cfg.url.as_str(), &poll_cfg.headers, poll_cfg.items_expr.as_deref(), None));
@@ -699,101 +698,109 @@ pub async fn poll_single_provider(state: &Arc<AppState>, prov: &ProviderRecord) 
 
     let mut ingested = 0usize;
     let mut succeeded = 0usize;
+    let mut requests_sent = 0usize;
     let mut last_err: Option<BiomeError> = None;
 
-    for (raw_url, ep_headers, items_expr, source_header) in targets {
-        let url = match render_template(raw_url, &tpl_ctx) {
-            Ok(u) => u,
-            Err(e) => {
-                last_err = Some(BiomeError::Dsl(e.to_string()));
-                continue;
+    'targets: for (raw_url, ep_headers, items_expr, source_header) in targets {
+        let contexts = expand_poll_target_contexts(raw_url, &params_map, &secrets_map);
+        for tpl_ctx in contexts {
+            if requests_sent >= 24 {
+                break 'targets;
             }
-        };
-        if let Err(e) = validate_egress_url(&state.config, &url).await {
-            last_err = Some(e);
-            continue;
-        }
-        let mut merged_headers = poll_cfg.headers.clone();
-        for (k, v) in ep_headers {
-            merged_headers.insert(k.clone(), v.clone());
-        }
-        let mut req = state.http_client.get(&url).header("User-Agent", "biome-poller");
-        let mut hdr_err = None;
-        for (k, v) in &merged_headers {
-            let rendered = match render_template(v, &tpl_ctx) {
-                Ok(r) => r,
+            requests_sent += 1;
+            let url = match render_template(raw_url, &tpl_ctx) {
+                Ok(u) => u,
                 Err(e) => {
-                    hdr_err = Some(BiomeError::Dsl(e.to_string()));
-                    break;
+                    last_err = Some(BiomeError::Dsl(e.to_string()));
+                    continue;
                 }
             };
-            let trimmed = rendered.trim();
-            if (k.eq_ignore_ascii_case("authorization")
-                && (trimmed.is_empty() || trimmed.eq_ignore_ascii_case("bearer")))
-                || (k.eq_ignore_ascii_case("private-token") && trimmed.is_empty())
-            {
-                continue;
-            }
-            req = req.header(k, rendered);
-        }
-        if let Some(e) = hdr_err {
-            last_err = Some(e);
-            continue;
-        }
-
-        let resp = match req.send().await {
-            Ok(r) => r,
-            Err(e) => {
-                last_err = Some(BiomeError::BadRequest(format!("poll request failed: {}", e.without_url())));
-                continue;
-            }
-        };
-        if !resp.status().is_success() {
-            last_err = Some(BiomeError::BadRequest(format!("poll HTTP {}", resp.status())));
-            continue;
-        }
-        let body_bytes = match read_http_body_capped(resp, 4 * 1024 * 1024, "poll").await {
-            Ok(b) => b,
-            Err(e) => {
+            if let Err(e) = validate_egress_url(&state.config, &url).await {
                 last_err = Some(e);
                 continue;
             }
-        };
-        let json_body: serde_json::Value = match serde_json::from_slice(&body_bytes) {
-            Ok(v) => v,
-            Err(e) => {
-                last_err = Some(BiomeError::BadRequest(format!("invalid poll JSON: {}", e)));
+            let mut merged_headers = poll_cfg.headers.clone();
+            for (k, v) in ep_headers {
+                merged_headers.insert(k.clone(), v.clone());
+            }
+            let mut req = state.http_client.get(&url).header("User-Agent", "biome-poller");
+            let mut hdr_err = None;
+            for (k, v) in &merged_headers {
+                let rendered = match render_template(v, &tpl_ctx) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        hdr_err = Some(BiomeError::Dsl(e.to_string()));
+                        break;
+                    }
+                };
+                let trimmed = rendered.trim();
+                if (k.eq_ignore_ascii_case("authorization")
+                    && (trimmed.is_empty() || trimmed.eq_ignore_ascii_case("bearer")))
+                    || (k.eq_ignore_ascii_case("private-token") && trimmed.is_empty())
+                {
+                    continue;
+                }
+                req = req.header(k, rendered);
+            }
+            if let Some(e) = hdr_err {
+                last_err = Some(e);
                 continue;
             }
-        };
-        succeeded += 1;
 
-        let items = match items_expr {
-            Some(expr) => match eval_expr(expr, &serde_json::json!({ "payload": json_body })) {
-                Ok(serde_json::Value::Array(arr)) => arr,
-                Ok(v) => vec![v],
-                Err(_) => vec![],
-            },
-            None => match json_body {
-                serde_json::Value::Array(arr) => arr,
-                other => vec![other],
-            },
-        };
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = Some(BiomeError::BadRequest(format!("poll request failed: {}", e.without_url())));
+                    continue;
+                }
+            };
+            if !resp.status().is_success() {
+                last_err = Some(BiomeError::BadRequest(format!("poll HTTP {}", resp.status())));
+                continue;
+            }
+            let body_bytes = match read_http_body_capped(resp, 4 * 1024 * 1024, "poll").await {
+                Ok(b) => b,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            let json_body: serde_json::Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    last_err = Some(BiomeError::BadRequest(format!("invalid poll JSON: {}", e)));
+                    continue;
+                }
+            };
+            succeeded += 1;
 
-        let mut eval_headers = HashMap::new();
-        if let Some(sh) = source_header {
-            eval_headers.insert("x-biome-poll-endpoint".to_string(), sh.to_string());
-        }
-        for item in items.into_iter().take(200) {
-            let Ok(normalized_list) = spec.evaluate_all(&eval_headers, &item) else { continue };
-            for norm in normalized_list {
-                let bytes = serde_json::to_vec(&item).unwrap_or_default();
-                let payload_sha256 = sha256_hex(&bytes);
-                if matches!(
-                    ingest_normalized_provider_event(state, prov.team_id, &prov.slug, norm, &bytes, payload_sha256, item.clone()).await,
-                    Ok(ProviderIngestOutcome::Ingested { .. })
-                ) {
-                    ingested += 1;
+            let items = match items_expr {
+                Some(expr) => match eval_expr(expr, &serde_json::json!({ "payload": json_body })) {
+                    Ok(serde_json::Value::Array(arr)) => arr,
+                    Ok(v) => vec![v],
+                    Err(_) => vec![],
+                },
+                None => match json_body {
+                    serde_json::Value::Array(arr) => arr,
+                    other => vec![other],
+                },
+            };
+
+            let mut eval_headers = HashMap::new();
+            if let Some(sh) = source_header {
+                eval_headers.insert("x-biome-poll-endpoint".to_string(), sh.to_string());
+            }
+            for item in items.into_iter().take(200) {
+                let Ok(normalized_list) = spec.evaluate_all(&eval_headers, &item) else { continue };
+                for norm in normalized_list {
+                    let bytes = serde_json::to_vec(&item).unwrap_or_default();
+                    let payload_sha256 = sha256_hex(&bytes);
+                    if matches!(
+                        ingest_normalized_provider_event(state, prov.team_id, &prov.slug, norm, &bytes, payload_sha256, item.clone()).await,
+                        Ok(ProviderIngestOutcome::Ingested { .. })
+                    ) {
+                        ingested += 1;
+                    }
                 }
             }
         }
@@ -805,6 +812,51 @@ pub async fn poll_single_provider(state: &Arc<AppState>, prov: &ProviderRecord) 
         }
     }
     Ok(ingested)
+}
+
+fn expand_poll_target_contexts(
+    raw_url: &str,
+    base_params: &serde_json::Map<String, serde_json::Value>,
+    secrets_map: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    let multi_key = base_params.iter().find_map(|(k, v)| {
+        let s = v.as_str()?;
+        if s.contains(',') && raw_url.contains(&format!("params.{}", k)) {
+            Some((k.clone(), s.to_string()))
+        } else {
+            None
+        }
+    });
+    let Some((key, raw_val)) = multi_key else {
+        return vec![serde_json::json!({ "secrets": secrets_map, "params": base_params })];
+    };
+    let mut values: Vec<String> = Vec::new();
+    for part in raw_val.split(',') {
+        let item = part.trim();
+        if item.is_empty()
+            || item.contains("..")
+            || item.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '@' | '\\'))
+        {
+            continue;
+        }
+        if !values.iter().any(|existing| existing == item) {
+            values.push(item.to_string());
+            if values.len() >= 10 {
+                break;
+            }
+        }
+    }
+    if values.is_empty() {
+        return vec![serde_json::json!({ "secrets": secrets_map, "params": base_params })];
+    }
+    values
+        .into_iter()
+        .map(|val| {
+            let mut p = base_params.clone();
+            p.insert(key.clone(), serde_json::Value::String(val));
+            serde_json::json!({ "secrets": secrets_map, "params": p })
+        })
+        .collect()
 }
 
 pub(crate) enum ProviderIngestOutcome {

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bio plugin hook codex session-start",
+            "command": "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" bio plugin hook codex session-start",
             "timeout": 15
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bio plugin hook codex post-tool-use",
+            "command": "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" bio plugin hook codex post-tool-use",
             "timeout": 10
           }
         ]

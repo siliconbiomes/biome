@@ -196,6 +196,8 @@ cases:
             "modelName": "gemini-4",
             "hookEventName": "SessionStart"
           }
+        assert:
+          - 'body.injectSteps[0].systemMessage.metadata.user_markdown == "Biome connected (local)"'
 
       - step: cli
         env:
@@ -210,6 +212,8 @@ cases:
             "session_id": "vis-cc-32",
             "hook_event_name": "SessionStart"
           }
+        assert:
+          - 'body.systemMessage == "Biome connected (local)"'
 
       - step: cli
         env:
@@ -223,6 +227,32 @@ cases:
           {
             "session_id": "vis-pi-32"
           }
+        assert:
+          - 'body.notice.status == "Biome connected (local)"'
+          - "body.notice.silent == true"
+
+      # Verify configurable worker permissions (auto / bypass / strict)
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "config"
+          - "set"
+          - "--worker-permissions"
+          - "bypass"
+        assert:
+          - 'body.worker_permissions == "bypass"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "config"
+          - "set"
+          - "--worker-permissions"
+          - "auto"
+        assert:
+          - 'body.worker_permissions == "auto"'
 
       # Scenario 5/8 regression: Word-boundary worker log tail summary (no mid-word slice)
       - step: http

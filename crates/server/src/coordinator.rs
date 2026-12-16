@@ -1141,6 +1141,13 @@ impl LocalHarnessSpawner {
         Self::config_string_from_env_or_toml("BIOME_WORKER_MODEL", "worker_model")
     }
 
+    fn worker_permissions_from_env_or_config() -> String {
+        Self::config_string_from_env_or_toml("BIOME_LOCAL_WORKER_PERMISSIONS", "worker_permissions")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| matches!(s.as_str(), "auto" | "bypass" | "strict"))
+            .unwrap_or_else(|| "auto".to_string())
+    }
+
     fn resolve_harness_command(
         harness: &str,
         prompt: &str,
@@ -1188,6 +1195,7 @@ impl LocalHarnessSpawner {
                 }
             }
         }
+        let perm_mode = Self::worker_permissions_from_env_or_config();
         match harness.trim().to_ascii_lowercase().as_str() {
             "antigravity" | "agy" => {
                 let mut args = Vec::new();
@@ -1198,18 +1206,33 @@ impl LocalHarnessSpawner {
                         args.extend(["--effort".to_string(), level.to_string()]);
                     }
                 }
+                match perm_mode.as_str() {
+                    "bypass" => args.push("--dangerously-skip-permissions".to_string()),
+                    "strict" => {}
+                    _ => args.extend(["--mode".to_string(), "auto".to_string()]),
+                }
                 args.extend(["--prompt".to_string(), prompt.to_string()]);
                 Some(("agy".to_string(), args))
             }
             "claude-code" | "claude" => {
                 let mut args = Vec::new();
                 if let Some(model_name) = m { args.extend(["--model".to_string(), model_name.to_string()]); }
+                match perm_mode.as_str() {
+                    "bypass" => args.push("--dangerously-skip-permissions".to_string()),
+                    "strict" => {}
+                    _ => args.extend(["--permission-mode".to_string(), "acceptEdits".to_string()]),
+                }
                 args.extend(["-p".to_string(), "--".to_string(), prompt.to_string()]);
                 Some(("claude".to_string(), args))
             }
             "codex" => {
                 let mut args = vec!["exec".to_string()];
                 if let Some(model_name) = m { args.extend(["-m".to_string(), model_name.to_string()]); }
+                match perm_mode.as_str() {
+                    "bypass" => args.push("--dangerously-bypass-approvals-and-sandbox".to_string()),
+                    "strict" => {}
+                    _ => args.push("--full-auto".to_string()),
+                }
                 args.extend(["--".to_string(), prompt.to_string()]);
                 Some(("codex".to_string(), args))
             }

@@ -171,12 +171,25 @@ pub async fn run_plugin_hook(
             Vec::new()
         };
         let instructions = build_session_start_instructions(&session_key, &effective_team_ids, &active_peers);
+        let conn_label = if is_loopback_server(server) {
+            "Biome connected (local)".to_string()
+        } else {
+            "Biome connected".to_string()
+        };
+        let session_notice = VisualNotice {
+            plain: conn_label.clone(),
+            markdown: conn_label.clone(),
+            status: conn_label,
+            level: "info",
+            variant: "dim",
+            silent: true,
+        };
         return Ok(PluginHookOutput {
             details: json!({
                 "harness": harness, "event": event, "session_key": session_key,
                 "cwd": active_cwd, "mode": "inbound_only", "team_ids": effective_team_ids,
             }),
-            hook_output: format_context_injection(harness, "SessionStart", &instructions, None),
+            hook_output: format_context_injection(harness, "SessionStart", &instructions, Some(&session_notice)),
         });
     }
 
@@ -326,6 +339,7 @@ struct VisualNotice {
     status: String,
     level: &'static str,
     variant: &'static str,
+    silent: bool,
 }
 
 fn sanitize_visual_text(s: &str, max_chars: usize) -> String {
@@ -505,7 +519,7 @@ fn build_visual_notice(inbox_messages: &[Value], team_events: &[Value]) -> Optio
     } else {
         format!("{}: {}", first.label, first.short_detail)
     };
-    Some(VisualNotice { plain, markdown, status, level, variant })
+    Some(VisualNotice { plain, markdown, status, level, variant, silent: false })
 }
 
 fn format_context_injection(
@@ -541,7 +555,8 @@ fn format_context_injection(
                     "text": n.plain,
                     "status": n.status,
                     "level": n.level,
-                    "variant": n.variant
+                    "variant": n.variant,
+                    "silent": n.silent
                 });
             }
             out

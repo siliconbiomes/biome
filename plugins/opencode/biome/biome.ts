@@ -1,8 +1,12 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 type BiomeNotice = {
   text?: string;
-  variant?: "info" | "success" | "warning" | "error";
+  variant?: "info" | "success" | "warning" | "error" | "dim";
+  silent?: boolean;
 };
 
 type BiomeHookResult = {
@@ -10,19 +14,39 @@ type BiomeHookResult = {
   notice: BiomeNotice | null;
 };
 
+function resolveBioBin(): { bin: string; env: NodeJS.ProcessEnv } {
+  const home = homedir();
+  const extraDirs = [join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: [...extraDirs, process.env.PATH ?? ""].filter(Boolean).join(":"),
+  };
+  const candidates = [process.env.BIO_BIN, ...extraDirs.map((d) => join(d, "bio"))].filter(
+    (p): p is string => typeof p === "string" && p.length > 0,
+  );
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return { bin: candidate, env };
+    }
+  }
+  return { bin: "bio", env };
+}
+
 function runBiomeHook(event: string, payload: Record<string, unknown>): Promise<BiomeHookResult> {
   if (process.env.BIOME_INTERNAL_CALL === "1") {
     return Promise.resolve({ text: null, notice: null });
   }
   return new Promise((resolve) => {
     try {
+      const { bin, env } = resolveBioBin();
       const child = execFile(
-        "bio",
+        bin,
         ["plugin", "hook", "opencode", event],
         {
           encoding: "utf8",
           timeout: 10_000,
           maxBuffer: 8 * 1024 * 1024,
+          env,
         },
         (err, stdout) => {
           if (err) {
@@ -53,13 +77,17 @@ function runBiomeHook(event: string, payload: Record<string, unknown>): Promise<
 }
 
 async function showNotice(pluginCtx: any, notice: BiomeNotice | null) {
-  if (!notice || typeof notice.text !== "string" || notice.text.length === 0) return;
+  if (!notice || notice.silent || typeof notice.text !== "string" || notice.text.length === 0) return;
   try {
+    const variant =
+      notice.variant === "success" || notice.variant === "warning" || notice.variant === "error"
+        ? notice.variant
+        : "info";
     await pluginCtx?.client?.tui?.showToast?.({
       body: {
         title: "Biome",
         message: notice.text,
-        variant: notice.variant ?? "info",
+        variant,
       },
     });
   } catch {}

@@ -30,6 +30,7 @@ pub struct CliConfig {
     pub user_email: Option<String>,
     #[serde(default)] pub preferred_harness: Option<String>,
     #[serde(default)] pub worker_model: Option<String>,
+    #[serde(default)] pub worker_permissions: Option<String>,
     #[serde(default)] pub worker_skill_sources: Vec<biome_core::WorkerSkillSource>,
     #[serde(default)] pub current_session_key: Option<String>,
     #[serde(default)] pub workspace_sessions: HashMap<String, String>,
