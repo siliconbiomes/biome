@@ -114,17 +114,20 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            artifact_suffix: linux-x86_64
+            targets: x86_64-unknown-linux-gnu
+            artifact_name: linux-x86_64
+            pairs: "x86_64-unknown-linux-gnu:linux-x86_64"
+            smoke_suffix: linux-x86_64
           - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            artifact_suffix: linux-aarch64
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            artifact_suffix: darwin-aarch64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            artifact_suffix: darwin-x86_64
+            targets: aarch64-unknown-linux-gnu
+            artifact_name: linux-aarch64
+            pairs: "aarch64-unknown-linux-gnu:linux-aarch64"
+            smoke_suffix: linux-aarch64
+          - os: macos-15-intel
+            targets: "x86_64-apple-darwin,aarch64-apple-darwin"
+            artifact_name: darwin-all
+            pairs: "x86_64-apple-darwin:darwin-x86_64 aarch64-apple-darwin:darwin-aarch64"
+            smoke_suffix: darwin-x86_64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -135,33 +138,35 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - name: Fetch verified bge-small-en-v1.5 weights to bake into bio
         run: sh scripts/fetch-bge-small.sh
 
-      - name: Build bio and biome-server
+      - name: Build and stage bio and biome-server
         env:
-          BUILD_TARGET: ${{ matrix.target }}
+          TARGET_PAIRS: ${{ matrix.pairs }}
+          SMOKE_SUFFIX: ${{ matrix.smoke_suffix }}
           MACOSX_DEPLOYMENT_TARGET: "12.0"
-        run: cargo build --profile dist --locked --features embedded-bge --target "$BUILD_TARGET" --bin bio --bin biome-server
-
-      - name: Stage release artifacts
-        env:
-          BUILD_TARGET: ${{ matrix.target }}
-          ARTIFACT_SUFFIX: ${{ matrix.artifact_suffix }}
         run: |
           mkdir -p dist
-          cp "target/${BUILD_TARGET}/dist/bio" "dist/bio-${ARTIFACT_SUFFIX}"
-          cp "target/${BUILD_TARGET}/dist/biome-server" "dist/biome-server-${ARTIFACT_SUFFIX}"
+          for pair in $TARGET_PAIRS; do
+            BUILD_TARGET="${pair%%:*}"
+            ARTIFACT_SUFFIX="${pair##*:}"
+            cargo build --profile dist --locked --features embedded-bge --target "$BUILD_TARGET" --bin bio --bin biome-server
+            cp "target/${BUILD_TARGET}/dist/bio" "dist/bio-${ARTIFACT_SUFFIX}"
+            cp "target/${BUILD_TARGET}/dist/biome-server" "dist/biome-server-${ARTIFACT_SUFFIX}"
+          done
           chmod 0755 dist/*
-          if [ "$ARTIFACT_SUFFIX" = "linux-x86_64" ] || [ "$ARTIFACT_SUFFIX" = "linux-aarch64" ] || [ "$ARTIFACT_SUFFIX" = "darwin-aarch64" ]; then
-            "dist/bio-${ARTIFACT_SUFFIX}" --version
+          "dist/bio-${SMOKE_SUFFIX}" --version
+          if [ -f "dist/bio-darwin-aarch64" ]; then
+            lipo -archs dist/bio-darwin-aarch64 | grep -qx "arm64"
+            lipo -archs dist/biome-server-darwin-aarch64 | grep -qx "arm64"
           fi
 
       - uses: actions/upload-artifact@v4
         with:
-          name: binaries-${{ matrix.artifact_suffix }}
+          name: binaries-${{ matrix.artifact_name }}
           path: dist/*
 
   publish:
