@@ -1911,21 +1911,26 @@ fn maybe_emit_stream_osc9(item: &Value) {
         return;
     }
     let raw_title = item.get("title").and_then(Value::as_str).unwrap_or("");
-    if !(raw_title.starts_with("Worker completed:")
+    let raw_summary = item.get("summary").and_then(Value::as_str).unwrap_or("");
+    let is_outcome = raw_title.starts_with("Worker completed:")
         || raw_title.starts_with("Worker failed:")
         || raw_title.starts_with("Session completed:")
-        || raw_title.starts_with("Session failed:"))
-    {
+        || raw_title.starts_with("Session failed:");
+    let is_spawn = raw_summary.starts_with("Started local ");
+    if !is_outcome && !is_spawn {
         return;
     }
     let title = strip_ansi_and_controls(raw_title);
-    let raw_summary = item.get("summary").and_then(Value::as_str).unwrap_or("");
-    let summary_body = raw_summary.split_once("): ").map(|(_, r)| r).unwrap_or(raw_summary);
-    let summary = strip_ansi_and_controls(summary_body);
-    let msg = if summary.trim().is_empty() {
-        format!("Biome: {}", title.trim())
+    let msg = if is_spawn {
+        format!("Biome worker started: {}", title.trim())
     } else {
-        format!("Biome: {} — {}", title.trim(), summary.trim())
+        let summary_body = raw_summary.split_once("): ").map(|(_, r)| r).unwrap_or(raw_summary);
+        let summary = strip_ansi_and_controls(summary_body);
+        if summary.trim().is_empty() {
+            format!("Biome: {}", title.trim())
+        } else {
+            format!("Biome: {} — {}", title.trim(), summary.trim())
+        }
     };
     let clean: String = msg
         .chars()

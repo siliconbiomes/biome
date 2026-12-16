@@ -129,27 +129,37 @@ function readBiomeWatchConfig(): BiomeWatchConfig | null {
 
 function formatWorkerEventNotice(ev: any): BiomeNotice | null {
   const et = typeof ev?.event_type === "string" ? ev.event_type : "";
-  if (et !== "coordinator.session.completed" && et !== "coordinator.session.failed") return null;
+  if (
+    et !== "coordinator.session.completed" &&
+    et !== "coordinator.session.failed" &&
+    et !== "coordinator.session.spawned"
+  ) {
+    return null;
+  }
+  const spawned = et === "coordinator.session.spawned";
   const failed = et === "coordinator.session.failed";
   const rawTitle = String(ev?.title ?? "")
     .replace(/^(Worker|Session)\s+(completed|failed):\s*/i, "")
     .trim();
-  const rawSummary = String(ev?.summary ?? "").trim();
-  const bodyIdx = rawSummary.indexOf("): ");
-  const snippet = (bodyIdx >= 0 ? rawSummary.slice(bodyIdx + 3) : rawSummary)
-    .replace(/[\x00-\x1f\x7f]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 110);
-  const label = failed ? "Biome worker failed" : "Biome worker completed";
+  const label = spawned ? "Biome worker started" : failed ? "Biome worker failed" : "Biome worker completed";
   const titlePart = (rawTitle || label).slice(0, 72);
-  const text = snippet ? `${label}: ${titlePart} — ${snippet}` : `${label}: ${titlePart}`;
+  let text = `${label}: ${titlePart}`;
+  if (!spawned) {
+    const rawSummary = String(ev?.summary ?? "").trim();
+    const bodyIdx = rawSummary.indexOf("): ");
+    const snippet = (bodyIdx >= 0 ? rawSummary.slice(bodyIdx + 3) : rawSummary)
+      .replace(/[\x00-\x1f\x7f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 110);
+    if (snippet) text = `${label}: ${titlePart} — ${snippet}`;
+  }
   const status = `${label}: ${titlePart.slice(0, 36)}`;
   return {
     text,
     status,
     level: failed ? "error" : "info",
-    variant: failed ? "error" : "success",
+    variant: spawned ? "info" : failed ? "error" : "success",
   };
 }
 

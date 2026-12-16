@@ -1620,6 +1620,10 @@ impl CoordinatorExtension for LocalHarnessSpawner {
                         state, &state.config.pubsub_topic, spawn_event, spawn_meta,
                     )
                     .await;
+                    send_local_desktop_notification(
+                        "Biome worker started",
+                        &format!("{} ({})", choice.title, harness),
+                    );
                     spawn_local_child_waiter(
                         state.clone(),
                         child,
