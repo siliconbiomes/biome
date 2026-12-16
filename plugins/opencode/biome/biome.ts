@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -76,7 +76,79 @@ function runBiomeHook(event: string, payload: Record<string, unknown>): Promise<
   });
 }
 
-async function showNotice(pluginCtx: any, notice: BiomeNotice | null) {
+function emitOsc9(message: string) {
+  if (!process.stdout.isTTY) return;
+  const clean = message.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 180);
+  if (!clean) return;
+  try {
+    const seq = process.env.TMUX
+      ? `\x1bPtmux;\x1b\x1b]9;${clean}\x07\x1b\\`
+      : `\x1b]9;${clean}\x07`;
+    process.stdout.write(seq);
+  } catch {}
+}
+
+type BiomeWatchConfig = {
+  serverUrl: string;
+  token: string;
+  teamId: string;
+  desktopNotifications: boolean;
+};
+
+function readBiomeWatchConfig(): BiomeWatchConfig | null {
+  try {
+    const cfgPath = process.env.BIOME_CONFIG_PATH || join(homedir(), ".config", "biome", "config.toml");
+    if (!existsSync(cfgPath)) return null;
+    const raw = readFileSync(cfgPath, "utf8");
+    const topSection = raw.split(/\n\[/)[0] ?? raw;
+    const strVal = (key: string) => {
+      const m = topSection.match(new RegExp(`^\\s*${key}\\s*=\\s*"([^"]+)"`, "m"));
+      return m?.[1]?.trim() ?? "";
+    };
+    const boolMatch = topSection.match(/^\s*desktop_notifications\s*=\s*(true|false)/m);
+    const envNotify = (process.env.BIOME_DESKTOP_NOTIFICATIONS ?? "").trim().toLowerCase();
+    const desktopNotifications =
+      envNotify === "0" || envNotify === "false"
+        ? false
+        : envNotify === "1" || envNotify === "true"
+          ? true
+          : boolMatch
+            ? boolMatch[1] === "true"
+            : true;
+    const serverUrl = (process.env.BIOME_SERVER_URL || strVal("server_url")).replace(/\/+$/, "");
+    const token = process.env.BIOME_TOKEN || strVal("token");
+    const teamId = strVal("default_team_id");
+    if (!serverUrl || !token || !teamId) return null;
+    return { serverUrl, token, teamId, desktopNotifications };
+  } catch {
+    return null;
+  }
+}
+
+function formatWorkerEventNotice(ev: any): BiomeNotice | null {
+  const et = typeof ev?.event_type === "string" ? ev.event_type : "";
+  if (et !== "coordinator.session.completed" && et !== "coordinator.session.failed") return null;
+  const failed = et === "coordinator.session.failed";
+  const rawTitle = String(ev?.title ?? "")
+    .replace(/^(Worker|Session)\s+(completed|failed):\s*/i, "")
+    .trim();
+  const rawSummary = String(ev?.summary ?? "").trim();
+  const bodyIdx = rawSummary.indexOf("): ");
+  const snippet = (bodyIdx >= 0 ? rawSummary.slice(bodyIdx + 3) : rawSummary)
+    .replace(/[\x00-\x1f\x7f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 110);
+  const label = failed ? "Biome worker failed" : "Biome worker completed";
+  const titlePart = (rawTitle || label).slice(0, 72);
+  const text = snippet ? `${label}: ${titlePart} — ${snippet}` : `${label}: ${titlePart}`;
+  return {
+    text,
+    variant: failed ? "error" : "success",
+  };
+}
+
+async function showNotice(pluginCtx: any, notice: BiomeNotice | null, alsoOsc9 = false) {
   if (!notice || notice.silent || typeof notice.text !== "string" || notice.text.length === 0) return;
   try {
     const variant =
@@ -90,6 +162,7 @@ async function showNotice(pluginCtx: any, notice: BiomeNotice | null) {
         variant,
       },
     });
+    if (alsoOsc9) emitOsc9(notice.text);
   } catch {}
 }
 
@@ -102,7 +175,45 @@ function wrapUntrustedUpdates(text: string): string {
 
 export const BiomePlugin = async (pluginCtx: any) => {
   const startedSessions = new Set<string>();
+  const seenWorkerEvents = new Set<string>();
+  let seeded = false;
   const defaultCwd = pluginCtx?.directory ?? process.cwd();
+
+  if (process.env.BIOME_INTERNAL_CALL !== "1") {
+    const pollOnce = async () => {
+      const cfg = readBiomeWatchConfig();
+      if (!cfg) return;
+      try {
+        const res = await fetch(`${cfg.serverUrl}/api/v1/teams/${cfg.teamId}/events?limit=10`, {
+          headers: { Authorization: `Bearer ${cfg.token}` },
+          signal: AbortSignal.timeout(3_000),
+        });
+        if (!res.ok) return;
+        const data: any = await res.json();
+        const events = Array.isArray(data?.events) ? data.events : [];
+        if (!seeded) {
+          for (const ev of events) {
+            if (typeof ev?.id === "string") seenWorkerEvents.add(ev.id);
+          }
+          seeded = true;
+          return;
+        }
+        for (const ev of events.slice().reverse()) {
+          const id = typeof ev?.id === "string" ? ev.id : "";
+          if (!id || seenWorkerEvents.has(id)) continue;
+          seenWorkerEvents.add(id);
+          if (seenWorkerEvents.size > 500) seenWorkerEvents.clear();
+          const notice = formatWorkerEventNotice(ev);
+          if (notice) {
+            await showNotice(pluginCtx, notice, cfg.desktopNotifications);
+          }
+        }
+      } catch {}
+    };
+    void pollOnce();
+    const timer = setInterval(() => void pollOnce(), 6_000);
+    timer.unref?.();
+  }
 
   return {
     "experimental.chat.system.transform": async (input: any, output: any) => {

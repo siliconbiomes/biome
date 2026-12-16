@@ -201,6 +201,7 @@ enum ConfigCommands {
         #[arg(long)] preferred_harness: Option<String>,
         #[arg(long)] worker_model: Option<String>,
         #[arg(long)] worker_permissions: Option<String>,
+        #[arg(long)] desktop_notifications: Option<bool>,
     },
 }
 
@@ -500,6 +501,7 @@ fn print_config_json(cfg: &CliConfig) -> Result<()> {
         "preferred_harness": cfg.preferred_harness,
         "worker_model": cfg.worker_model,
         "worker_permissions": cfg.worker_permissions.as_deref().unwrap_or("auto"),
+        "desktop_notifications": cfg.effective_desktop_notifications(),
         "worker_skill_sources": cfg.worker_skill_sources,
         "auto_download_attachments": cfg.effective_auto_download_attachments(),
         "inbox_dir": cfg.effective_inbox_dir(),
@@ -1385,7 +1387,7 @@ async fn main() -> Result<()> {
 
         Commands::Config { action } => match action.unwrap_or(ConfigCommands::Show) {
             ConfigCommands::Show => print_config_json(&cfg)?,
-            ConfigCommands::Set { auto_download_attachments, inbox_dir, max_auto_download_mb, preferred_harness, worker_model, worker_permissions } => {
+            ConfigCommands::Set { auto_download_attachments, inbox_dir, max_auto_download_mb, preferred_harness, worker_model, worker_permissions, desktop_notifications } => {
                 if let Some(v) = auto_download_attachments { cfg.auto_download_attachments = Some(v); }
                 if let Some(dir) = inbox_dir { cfg.inbox_dir = Some(dir); }
                 if let Some(mb) = max_auto_download_mb {
@@ -1407,6 +1409,9 @@ async fn main() -> Result<()> {
                     }
                     cfg.worker_permissions = Some(norm);
                 }
+                if let Some(v) = desktop_notifications {
+                    cfg.desktop_notifications = Some(v);
+                }
                 cfg.save()?;
                 print_config_json(&cfg)?;
             }
@@ -1417,6 +1422,11 @@ async fn main() -> Result<()> {
             let tid = resolve_team(&mut cfg, team, &api).await?;
             let mut seen: HashSet<String> = HashSet::new();
             let mut cursor: Option<String> = None;
+            let mut initialized_stream = false;
+            let emit_tty_notify = !once
+                && !json_mode
+                && cfg.effective_desktop_notifications()
+                && std::io::stdout().is_terminal();
             if !once && !json_mode {
                 if !write_stdout_line(&format!("\x1b[1;36m● Biome Shared Live Context\x1b[0m  \x1b[2m· {} · team {}\x1b[0m", server, &tid.to_string()[..8]))? {
                     return Ok(());
@@ -1445,10 +1455,14 @@ async fn main() -> Result<()> {
                                         pipe_closed = true;
                                         break;
                                     }
+                                    if initialized_stream && emit_tty_notify {
+                                        maybe_emit_stream_osc9(item);
+                                    }
                                 }
                                 let _ = std::io::stdout().flush();
                                 if pipe_closed { break; }
                             }
+                            initialized_stream = true;
                         }
                     }
                     Ok(r) if once => { check_resp(r).await?; }
@@ -1889,6 +1903,46 @@ fn print_stream_item(item: &Value) -> Result<bool> {
         format!("\x1b[2m{}\x1b[0m  {}{}\x1b[0m  \x1b[1m{}\x1b[0m  ·  {} — {}", hhmmss, color, badge, actor, title, summary)
     };
     write_stdout_line(&line)
+}
+
+fn maybe_emit_stream_osc9(item: &Value) {
+    let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+    if kind != "route" {
+        return;
+    }
+    let raw_title = item.get("title").and_then(Value::as_str).unwrap_or("");
+    if !(raw_title.starts_with("Worker completed:")
+        || raw_title.starts_with("Worker failed:")
+        || raw_title.starts_with("Session completed:")
+        || raw_title.starts_with("Session failed:"))
+    {
+        return;
+    }
+    let title = strip_ansi_and_controls(raw_title);
+    let raw_summary = item.get("summary").and_then(Value::as_str).unwrap_or("");
+    let summary_body = raw_summary.split_once("): ").map(|(_, r)| r).unwrap_or(raw_summary);
+    let summary = strip_ansi_and_controls(summary_body);
+    let msg = if summary.trim().is_empty() {
+        format!("Biome: {}", title.trim())
+    } else {
+        format!("Biome: {} — {}", title.trim(), summary.trim())
+    };
+    let clean: String = msg
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(180)
+        .collect();
+    if clean.is_empty() {
+        return;
+    }
+    let seq = if std::env::var("TMUX").ok().is_some_and(|v| !v.trim().is_empty()) {
+        format!("\x1bPtmux;\x1b\x1b]9;{}\x07\x1b\\", clean)
+    } else {
+        format!("\x1b]9;{}\x07", clean)
+    };
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(seq.as_bytes());
+    let _ = out.flush();
 }
 
 async fn upload_message_attachments(api: &Api, team_id: Uuid, title: &str, files: &[PathBuf]) -> Result<Value> {

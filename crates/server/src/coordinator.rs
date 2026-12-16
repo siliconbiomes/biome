@@ -1393,6 +1393,13 @@ fn spawn_local_child_waiter(
         }
         tags.push(if ok { "completed" } else { "failed" }.to_string());
         tags.push(harness.clone());
+        let desktop_title = format!("Biome {}", title_prefix.to_ascii_lowercase());
+        let desktop_body = if tail.is_empty() {
+            title.clone()
+        } else {
+            format!("{} — {}", title, tail)
+        };
+        send_local_desktop_notification(&desktop_title, &desktop_body);
         let done_event = BiomeEvent {
             id: Uuid::new_v4(),
             team_id,
@@ -1767,6 +1774,101 @@ impl CoordinatorExtension for LocalHarnessSpawner {
                 Ok(false)
             }
         }
+    }
+}
+
+fn desktop_notifications_enabled() -> bool {
+    if std::env::var("BIOME_LOCAL_SPAWN_CMD").ok().is_some_and(|v| !v.trim().is_empty()) {
+        return false;
+    }
+    if let Ok(raw) = std::env::var("BIOME_DESKTOP_NOTIFICATIONS") {
+        let lower = raw.trim().to_ascii_lowercase();
+        if matches!(lower.as_str(), "0" | "false" | "no" | "off") {
+            return false;
+        }
+        if matches!(lower.as_str(), "1" | "true" | "yes" | "on") {
+            return true;
+        }
+    }
+    if let Some(cfg_path) = std::env::var("BIOME_CONFIG_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".config").join("biome").join("config.toml")))
+    {
+        if let Ok(raw) = std::fs::read_to_string(cfg_path) {
+            if let Ok(val) = toml::from_str::<toml::Value>(&raw) {
+                if let Some(enabled) = val.get("desktop_notifications").and_then(toml::Value::as_bool) {
+                    return enabled;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn sanitize_desktop_text(s: &str, max_chars: usize) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = cleaned.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", taken.trim_end())
+    } else {
+        taken
+    }
+}
+
+fn send_local_desktop_notification(title: &str, body: &str) {
+    if !desktop_notifications_enabled() {
+        return;
+    }
+    let safe_title = sanitize_desktop_text(title, 80);
+    let safe_body = sanitize_desktop_text(body, 200);
+    if safe_title.is_empty() && safe_body.is_empty() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "display notification (item 2 of argv) with title (item 1 of argv)",
+                "-e",
+                "end run",
+                "--",
+                &safe_title,
+                &safe_body,
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let has_display = std::env::var("DISPLAY").ok().is_some_and(|v| !v.trim().is_empty())
+            || std::env::var("WAYLAND_DISPLAY").ok().is_some_and(|v| !v.trim().is_empty());
+        if has_display {
+            let _ = std::process::Command::new("notify-send")
+                .args(["--app-name=Biome", "--", &safe_title, &safe_body])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (safe_title, safe_body);
     }
 }
 

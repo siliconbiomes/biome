@@ -31,6 +31,7 @@ pub struct CliConfig {
     #[serde(default)] pub preferred_harness: Option<String>,
     #[serde(default)] pub worker_model: Option<String>,
     #[serde(default)] pub worker_permissions: Option<String>,
+    #[serde(default)] pub desktop_notifications: Option<bool>,
     #[serde(default)] pub worker_skill_sources: Vec<biome_core::WorkerSkillSource>,
     #[serde(default)] pub current_session_key: Option<String>,
     #[serde(default)] pub workspace_sessions: HashMap<String, String>,
@@ -155,6 +156,17 @@ impl CliConfig {
             }
         }
         self.auto_download_attachments.unwrap_or(true)
+    }
+
+    pub fn effective_desktop_notifications(&self) -> bool {
+        if let Some(raw) = non_empty_env("BIOME_DESKTOP_NOTIFICATIONS") {
+            match raw.to_ascii_lowercase().as_str() {
+                "0" | "false" | "no" | "off" => return false,
+                "1" | "true" | "yes" | "on" => return true,
+                _ => {}
+            }
+        }
+        self.desktop_notifications.unwrap_or(true)
     }
 
     pub fn effective_inbox_dir(&self) -> PathBuf {

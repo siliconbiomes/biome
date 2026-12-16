@@ -251,8 +251,22 @@ cases:
           - "set"
           - "--worker-permissions"
           - "auto"
+          - "--desktop-notifications"
+          - "false"
         assert:
           - 'body.worker_permissions == "auto"'
+          - "body.desktop_notifications == false"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/s32-cfg.toml"
+        args:
+          - "config"
+          - "set"
+          - "--desktop-notifications"
+          - "true"
+        assert:
+          - "body.desktop_notifications == true"
 
       # Scenario 5/8 regression: Word-boundary worker log tail summary (no mid-word slice)
       - step: http
