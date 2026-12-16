@@ -331,8 +331,8 @@ cases:
           }
         assert:
           - 'body.injectSteps[0].systemMessage.metadata.user_markdown contains "```diff"'
-          - 'body.injectSteps[0].systemMessage.metadata.user_markdown contains "+ Biome worker completed: Fix Sentry: KeyError in checkout worker"'
-          - 'body.injectSteps[0].systemMessage.systemMessage contains "+ Biome worker completed: <title>"'
+          - 'body.injectSteps[0].systemMessage.metadata.user_markdown contains "+ Biome worker completed: Fix Sentry: KeyError in checkout worker — …kappa lambda"'
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "+ Biome worker completed: <title> — <brief result>"'
           - '!(body.injectSteps[0].systemMessage.metadata.user_markdown contains "Biome worker started")'
 
       - step: cli

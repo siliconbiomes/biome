@@ -387,6 +387,22 @@ fn strip_worker_title_prefix(raw: &str) -> &str {
     raw.trim()
 }
 
+fn extract_worker_outcome_snippet(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let body = if let Some((_, rest)) = trimmed.split_once("): ") {
+        rest.trim()
+    } else {
+        trimmed
+    };
+    if body.is_empty() || body.starts_with("Started local ") || body.starts_with("Woke ") {
+        return String::new();
+    }
+    sanitize_visual_text(body, 110)
+}
+
 fn build_visual_notice(inbox_messages: &[Value], team_events: &[Value]) -> Option<VisualNotice> {
     struct NoticeItem {
         rank: u8,
@@ -410,10 +426,20 @@ fn build_visual_notice(inbox_messages: &[Value], team_events: &[Value]) -> Optio
         };
         let raw_title = ev.get("title").and_then(Value::as_str).unwrap_or("");
         let cleaned_title = strip_worker_title_prefix(raw_title);
-        let detail = sanitize_visual_text(
+        let title_part = sanitize_visual_text(
             if cleaned_title.is_empty() { label } else { cleaned_title },
-            80,
+            72,
         );
+        let outcome_snippet = if matches!(event_type, "coordinator.session.completed" | "coordinator.session.failed") {
+            extract_worker_outcome_snippet(ev.get("summary").and_then(Value::as_str).unwrap_or(""))
+        } else {
+            String::new()
+        };
+        let detail = if outcome_snippet.is_empty() {
+            title_part.clone()
+        } else {
+            format!("{} — {}", title_part, outcome_snippet)
+        };
         let short_detail = sanitize_visual_text(
             if cleaned_title.is_empty() { label } else { cleaned_title },
             36,
@@ -425,7 +451,7 @@ fn build_visual_notice(inbox_messages: &[Value], team_events: &[Value]) -> Optio
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| {
-                let norm = detail.to_ascii_lowercase();
+                let norm = title_part.to_ascii_lowercase();
                 (!norm.is_empty()).then(|| format!("title:{}", norm))
             });
         if let Some(ref rk) = run_key {
@@ -621,7 +647,7 @@ Proactive memory & peer coordination:\n\
 - Before implementing or modifying behavior governed by team standards, architecture decisions (ADRs), policies, or conventions, proactively run `bio search \"<topic>\"` first (without waiting for the user to ask) so you follow the latest superseding decision instead of guessing or copying stale patterns.\n\
 - Whenever you make a breaking or contract-affecting change (renaming API fields, changing response schemas, modifying shared endpoints/interfaces, or updating shared configs), check `bio team active` (and any active peer sessions listed above). If another active session is working on a consumer or related workspace, proactively notify it with `bio message send --to <session_key> --message \"<what changed>\" [--attach ./path]` so it stays aligned.\n\
 - When a peer agent messages you via Biome, apply relevant changes and reply on the thread (`bio thread reply --thread <id> --message \"<confirmation>\"`) once verified.\n\
-- When [Biome Incoming Updates] includes a background worker completion or failure (`coordinator.session.completed` / `coordinator.session.failed`), append a 1-line fenced `diff` block at the end of your reply (`+ Biome worker completed: <title>` for success, `- Biome worker failed: <title>` for failure) so it renders in green/red and stays visible in scrollback.\n\
+- When [Biome Incoming Updates] includes a background worker completion or failure (`coordinator.session.completed` / `coordinator.session.failed`), append a short fenced `diff` block at the end of your reply summarizing what the worker actually did or found (`+ Biome worker completed: <title> — <brief result>` for success, `- Biome worker failed: <title> — <reason>` for failure) so it renders in green/red and stays useful in scrollback.\n\
 Incoming team events and messages routed to this session are automatically delivered to you between tool steps.",
         session_key, team_hint, peers_block
     )
@@ -960,7 +986,7 @@ fn format_incoming_updates(inbox_messages: &[Value], team_events: &[Value]) -> S
             if !push_bounded(line) { break; }
         }
         if has_worker_outcome {
-            let _ = push_bounded("Append a 1-line fenced `diff` block at the end of your reply (`+ Biome worker completed: <title>` for success, `- Biome worker failed: <title>` for failure) so it renders in green/red in scrollback.".to_string());
+            let _ = push_bounded("Append a short fenced `diff` block at the end of your reply summarizing what the worker did or found (`+ Biome worker completed: <title> — <brief result>` for success, `- Biome worker failed: <title> — <reason>` for failure) so it renders in green/red in scrollback.".to_string());
         }
     }
     lines.join("\n")
