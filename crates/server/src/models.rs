@@ -15,6 +15,36 @@ pub fn allows_local_model_providers(state: &AppState) -> bool {
     state.config.local_data_dir.is_some() || state.config.allow_dev_auth
 }
 
+pub fn resolve_local_router_endpoint(config: &crate::config::ServerConfig) -> Option<(String, String)> {
+    let default_model = if config.local_router_model.trim().is_empty() {
+        "biome-router-gemma4-e2b".to_string()
+    } else {
+        config.local_router_model.trim().to_string()
+    };
+    if let Some(raw) = config.local_router_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(norm) = normalize_local_openai_base_url(raw) {
+            return Some((norm, default_model));
+        }
+    }
+    if let Some(dir) = config.local_data_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let base_dir = std::path::Path::new(dir);
+        if let Ok(raw) = std::fs::read_to_string(base_dir.join("router.url")) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                if let Ok(norm) = normalize_local_openai_base_url(trimmed) {
+                    let model = std::fs::read_to_string(base_dir.join("router.model"))
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(default_model);
+                    return Some((norm, model));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn normalize_local_openai_base_url(raw: &str) -> BiomeResult<String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -73,6 +103,12 @@ async fn resolve_local_model_base_url_with_source(
     }
     let (candidate, src) = if let Some((val, src)) = resolve_secret_or_env(state, team_id, "LOCAL_MODEL_BASE_URL").await {
         (normalize_local_openai_base_url(&val)?, src)
+    } else if normalize_model_provider(provider) == Some("local") {
+        if let Some((router_url, _)) = resolve_local_router_endpoint(&state.config) {
+            (router_url, "local_router")
+        } else {
+            (default_base_url_for_model_provider(provider).unwrap_or("http://127.0.0.1:17421/v1").to_string(), "default")
+        }
     } else if normalize_model_provider(provider) == Some("ollama") {
         if let Ok(val) = std::env::var("OLLAMA_HOST") {
             if !val.trim().is_empty() {
@@ -186,34 +222,43 @@ pub async fn require_provider_api_key(
 pub async fn compute_auto_default_team_model_config(state: &Arc<AppState>, team_id: Uuid) -> TeamModelConfig {
     let has_anthropic = resolve_provider_api_key(state, team_id, "anthropic").await.is_some();
     let has_gemini = resolve_provider_api_key(state, team_id, "gemini").await.is_some();
-    if has_anthropic && has_gemini {
-        return TeamModelConfig::default_for_team(team_id);
-    }
-    if has_gemini {
-        return TeamModelConfig::default_for_single_provider(team_id, "gemini");
-    }
-    if resolve_provider_api_key(state, team_id, "openai").await.is_some() {
-        return TeamModelConfig::default_for_single_provider(team_id, "openai");
-    }
-    if has_anthropic {
-        return TeamModelConfig::default_for_single_provider(team_id, "anthropic");
-    }
-    for prov in ["openrouter", "bedrock", "vertex"] {
-        if resolve_provider_api_key(state, team_id, prov).await.is_some() {
-            return TeamModelConfig::default_for_single_provider(team_id, prov);
+    let mut cfg = if has_anthropic && has_gemini {
+        TeamModelConfig::default_for_team(team_id)
+    } else if has_gemini {
+        TeamModelConfig::default_for_single_provider(team_id, "gemini")
+    } else if resolve_provider_api_key(state, team_id, "openai").await.is_some() {
+        TeamModelConfig::default_for_single_provider(team_id, "openai")
+    } else if has_anthropic {
+        TeamModelConfig::default_for_single_provider(team_id, "anthropic")
+    } else {
+        let mut cloud_cfg = None;
+        for prov in ["openrouter", "bedrock", "vertex"] {
+            if resolve_provider_api_key(state, team_id, prov).await.is_some() {
+                cloud_cfg = Some(TeamModelConfig::default_for_single_provider(team_id, prov));
+                break;
+            }
+        }
+        if let Some(found) = cloud_cfg {
+            found
+        } else if state.config.local_data_dir.is_some()
+            && resolve_team_secret(state, team_id, "BIOME_CLI_HARNESS").await.ok().is_some_and(|v| !v.trim().is_empty())
+        {
+            TeamModelConfig::default_for_single_provider(team_id, "cli")
+        } else if allows_local_model_providers(state)
+            && resolve_team_secret(state, team_id, "LOCAL_MODEL_BASE_URL").await.ok().is_some_and(|v| !v.trim().is_empty())
+        {
+            TeamModelConfig::default_for_single_provider(team_id, "ollama")
+        } else {
+            TeamModelConfig::default_for_team(team_id)
+        }
+    };
+    if allows_local_model_providers(state) {
+        if let Some((_, router_model)) = resolve_local_router_endpoint(&state.config) {
+            cfg.coordinator_provider = "local".to_string();
+            cfg.coordinator_model = router_model;
         }
     }
-    if state.config.local_data_dir.is_some()
-        && resolve_team_secret(state, team_id, "BIOME_CLI_HARNESS").await.ok().is_some_and(|v| !v.trim().is_empty())
-    {
-        return TeamModelConfig::default_for_single_provider(team_id, "cli");
-    }
-    if allows_local_model_providers(state)
-        && resolve_team_secret(state, team_id, "LOCAL_MODEL_BASE_URL").await.ok().is_some_and(|v| !v.trim().is_empty())
-    {
-        return TeamModelConfig::default_for_single_provider(team_id, "ollama");
-    }
-    TeamModelConfig::default_for_team(team_id)
+    cfg
 }
 
 fn resolve_role_pair(sp: &str, sm: &str, ap: &str, am: &str, role: &str) -> (String, String) {
@@ -541,6 +586,10 @@ pub async fn call_llm_chat(
             }
             if json_mode {
                 body["response_format"] = json!({ "type": "json_object" });
+            }
+            if label == "local" || model.starts_with("biome-router") {
+                body["max_tokens"] = json!(512);
+                body["chat_template_kwargs"] = json!({ "enable_thinking": false });
             }
             let mut builder = http.post(endpoint);
             if let Some(k) = api_key.filter(|k| !k.trim().is_empty()) {

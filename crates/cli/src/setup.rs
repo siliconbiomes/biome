@@ -275,6 +275,7 @@ pub struct SetupOptions {
     pub config_path_override: Option<PathBuf>,
     pub home_override: Option<PathBuf>,
     #[serde(default)] pub start_daemon: bool,
+    #[serde(default)] pub with_router: bool,
     pub non_interactive: bool,
 }
 
@@ -284,6 +285,8 @@ pub struct SetupResult {
     #[serde(default)] pub local_mode: bool,
     #[serde(default)] pub local_data_dir: Option<PathBuf>,
     #[serde(default)] pub local_server_pid: Option<u32>,
+    #[serde(default)] pub local_router_url: Option<String>,
+    #[serde(default)] pub local_router_running: bool,
     #[serde(default)] pub daemon_pid: Option<u32>,
     #[serde(default)] pub daemon_running: bool,
     pub user_email: String,
@@ -1117,6 +1120,11 @@ impl InlineRenderer {
             };
             facts.push(format!("Notify:    {}", line));
         }
+        if res.local_router_running {
+            if let Some(ref rurl) = res.local_router_url {
+                facts.push(format!("Router:    biome-router-gemma4-e2b at {} (zero-token local)", rurl));
+            }
+        }
         for p in &res.installed_plugins { facts.push(format!("Plugin:    {} -> {}", p.harness, p.path.display())); }
         facts.push(format!("Config:    {}", res.config_saved_to.display()));
 
@@ -1128,6 +1136,13 @@ impl InlineRenderer {
         }
         if let Some(ref url) = res.slack_manifest_url {
             write_styled_line(&mut out, &[span("│  ", PromptTone::Dim), span("Slack App: ", PromptTone::Cyan), span(url.clone(), PromptTone::Dim)])?;
+        }
+        if res.local_mode && !res.local_router_running {
+            write_styled_line(&mut out, &[
+                span("│  ", PromptTone::Dim),
+                span("Zero-Token Router: ", PromptTone::Cyan),
+                span("Run `bio router pull && bio router start` for local Gemma 4 E2B routing & auto-recall.", PromptTone::Dim),
+            ])?;
         }
         write_styled_line(&mut out, &[span("│", PromptTone::Dim)])?;
         let plugin_names: Vec<&str> = res
@@ -1963,8 +1978,34 @@ pub async fn execute_non_interactive_setup(opts: SetupOptions) -> Result<SetupRe
         (None, false)
     };
 
+    let (local_router_url, local_router_running) = if opts.local_mode && opts.with_router {
+        match crate::router::pull_router_model(None, None, false, true).await {
+            Ok(_) => match crate::router::start_local_router(
+                crate::router::DEFAULT_ROUTER_PORT,
+                None,
+                local_data_dir_used.clone(),
+                8192,
+            )
+            .await
+            {
+                Ok(st) => (Some(st.url), st.running),
+                Err(e) => {
+                    eprintln!("warning: could not start local Gemma 4 router ({}); continuing without it", e);
+                    (None, false)
+                }
+            },
+            Err(e) => {
+                eprintln!("warning: could not pull local Gemma 4 router ({}); continuing without it", e);
+                (None, false)
+            }
+        }
+    } else {
+        (None, false)
+    };
+
     Ok(SetupResult {
         server_url: server, local_mode: opts.local_mode, local_data_dir: local_data_dir_used, local_server_pid,
+        local_router_url, local_router_running,
         daemon_pid, daemon_running,
         user_email, team, team_created, team_role, connected_teams, preferred_harness, worker_model,
         installed_providers, installed_plugins, model_provider_configured,
@@ -3309,8 +3350,12 @@ async fn finish_tui_setup(
         config_path_override: Some(cfg_path.to_path_buf()),
         home_override: opts.home_override.clone(),
         start_daemon: opts.start_daemon,
+        with_router: opts.with_router,
         non_interactive: true,
     };
+    if app.local_mode && opts.with_router {
+        let _ = renderer.print_status("Setting up local Gemma 4 E2B router (downloads 3.2 GB GGUF + llama-server if not cached)...");
+    }
     match execute_non_interactive_setup(exec_opts).await {
         Ok(res) => {
             renderer.print_finish(&res)?;

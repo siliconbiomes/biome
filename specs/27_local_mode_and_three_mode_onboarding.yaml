@@ -498,6 +498,31 @@ cases:
           - 'body.cursor != ""'
 
       - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/sandbox-hidden-config/biome/config.toml"
+          BIOME_LOCAL_DATA_DIR: "{{ vars.tmp_dir }}/local-data"
+        args:
+          - "search"
+          - "kiwi-secret-42"
+        expect_exit_code: 1
+        assert:
+          - 'stderr contains "127.0.0.1:17420"'
+          - 'stderr contains "sandbox"'
+          - '!(stderr contains "127.0.0.1:8080")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/fresh-empty-config.toml"
+          BIOME_LOCAL_DATA_DIR: "{{ vars.tmp_dir }}/nonexistent-local-data"
+        args:
+          - "search"
+          - "kiwi-secret-42"
+        expect_exit_code: 1
+        assert:
+          - 'stderr contains "not logged in to"'
+          - 'stderr contains "127.0.0.1:8080"'
+
+      - step: cli
         args:
           - "server"
           - "stop"

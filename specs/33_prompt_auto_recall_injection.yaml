@@ -1,0 +1,215 @@
+name: "Prompt-Triggered Auto-Recall Injection in PreInvocation"
+description: "Verifies automatic prompt-based recall during PreInvocation (superseding ADRs, past session_key recall, turn-start gating, per-session dedup, unrelated/trivial prompt silence, and mid-turn live event injection)."
+cases:
+  - name: "PreInvocation auto-recalls superseding ADRs and past session_key on turn start, deduplicates across turns, stays silent on unrelated prompts, and still injects live events mid-turn"
+    kind: http_scenario
+    steps:
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        args:
+          - "auth"
+          - "login"
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--dev-email"
+          - "recall-dev@acme.io"
+        assert:
+          - 'stdout contains "recall-dev@acme.io"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        args:
+          - "team"
+          - "create"
+          - "--slug"
+          - "recall-team"
+          - "Recall Team"
+        save:
+          team_id: "body.id"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        args:
+          - "note"
+          - "write"
+          - "--title"
+          - "ADR-99: Export Job Locking v1"
+          - "--message"
+          - "Use legacy Redis SETNX lock with 30s TTL for scheduled export jobs."
+          - "--tag"
+          - "adr"
+        save:
+          adr_v1_id: "body.note.id"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        args:
+          - "note"
+          - "write"
+          - "--title"
+          - "ADR-99: Export Job Locking v2"
+          - "--message"
+          - "SUPERSEDES v1: Use PostgreSQL pgTryAdvisoryXactLock with export_v2 prefix for scheduled export jobs. Never use Redis SETNX."
+          - "--supersedes"
+          - "{{ vars.adr_v1_id }}"
+          - "--tag"
+          - "adr"
+        save:
+          adr_v2_id: "body.note.id"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "recall-dev@acme.io"
+          display_name: "Recall Dev"
+        expect_status: 200
+        save:
+          dev_token: "body.token"
+
+      - step: http
+        method: POST
+        path: /api/v1/sessions/sync
+        headers:
+          Authorization: "Bearer {{ vars.dev_token }}"
+        body:
+          team_ids: ["{{ vars.team_id }}"]
+          session_key: "past-billing-rounding-42"
+          agent_name: "antigravity (past)"
+          harness: "antigravity"
+          turn:
+            prompt: "Fix invoice rounding drift in billing checkout"
+            response: "Switched billing invoice rounding to Decimal ROUND_HALF_EVEN."
+        expect_status: 201
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        stdin: '{"conversationId":"agy-active-1","hookEventName":"SessionStart","cwd":"/tmp/app"}'
+        args:
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "session-start"
+        assert:
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "automatically injected"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        stdin: '{"conversationId":"agy-active-1","hookEventName":"PreInvocation","invocationNum":0,"lastUserInput":"Implement scheduled export job locking following our ADR-99 standard"}'
+        args:
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "pre-invocation"
+        assert:
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "[Biome Auto-Recalled Context]"'
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "pgTryAdvisoryXactLock"'
+          - '!(body.injectSteps[0].systemMessage.systemMessage contains "legacy Redis SETNX")'
+          - 'body.injectSteps[0].systemMessage.metadata.user_markdown contains "Biome recalled"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        stdin: '{"conversationId":"agy-active-1","hookEventName":"PreInvocation","invocationNum":0,"lastUserInput":"Implement scheduled export job locking following our ADR-99 standard"}'
+        args:
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "pre-invocation"
+        assert:
+          - '!(stdout contains "injectSteps")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        stdin: '{"conversationId":"agy-active-1","hookEventName":"PreInvocation","invocationNum":1,"lastUserInput":"Find my past session where I fixed billing invoice rounding ROUND_HALF_EVEN"}'
+        args:
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "pre-invocation"
+        assert:
+          - '!(stdout contains "injectSteps")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        stdin: '{"conversationId":"agy-active-1","hookEventName":"PreInvocation","invocationNum":0,"lastUserInput":"Find my past session where I fixed billing invoice rounding ROUND_HALF_EVEN"}'
+        args:
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "pre-invocation"
+        assert:
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "session_key: past-billing-rounding-42"'
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "ROUND_HALF_EVEN"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        stdin: '{"conversationId":"agy-active-1","hookEventName":"PreInvocation","invocationNum":0,"lastUserInput":"ok"}'
+        args:
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "pre-invocation"
+        assert:
+          - '!(stdout contains "injectSteps")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        stdin: '{"conversationId":"agy-active-1","hookEventName":"PreInvocation","invocationNum":0,"lastUserInput":"write a standalone fizzbuzz helper in python"}'
+        args:
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "pre-invocation"
+        assert:
+          - '!(stdout contains "injectSteps")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        args:
+          - "message"
+          - "send"
+          - "--from"
+          - "past-billing-rounding-42"
+          - "--to"
+          - "agy-active-1"
+          - "--message"
+          - "Urgent schema change landed mid-turn"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        stdin: '{"conversationId":"agy-active-1","hookEventName":"PreInvocation","invocationNum":2,"lastUserInput":"ok"}'
+        args:
+          - "plugin"
+          - "hook"
+          - "antigravity"
+          - "pre-invocation"
+        assert:
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "[Biome Incoming Updates]"'
+          - 'body.injectSteps[0].systemMessage.systemMessage contains "Urgent schema change landed mid-turn"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/recall-cfg.toml"
+        stdin: '{"session_id":"cc-active-2","hook_event_name":"UserPromptSubmit","prompt":"Implement scheduled export job locking following our ADR-99 standard"}'
+        args:
+          - "plugin"
+          - "hook"
+          - "claude-code"
+          - "pre-invocation"
+        assert:
+          - 'body.hookSpecificOutput.hookEventName == "UserPromptSubmit"'
+          - 'body.hookSpecificOutput.additionalContext contains "pgTryAdvisoryXactLock"'
+          - 'body.systemMessage contains "Biome recalled"'

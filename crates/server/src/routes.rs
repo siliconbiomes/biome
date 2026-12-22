@@ -32,7 +32,8 @@ use biome_core::{
     sha256_hex, validate_secret_name, AddTeamMemberRequest, AgentSession, AgentSessionWithTurns,
     ApiTokenRecord, AppendSessionTurnRequest, AuthInfoResponse, AuthResponse, CliAuthPollResponse,
     CliAuthSessionRecord, CliAuthStartResponse, CompactionRequest, CoordinatorConfig,
-    CoordinatorRuleRecord, BiomeEvent, BiomeEventWithPayload, BiomeSearchQuery,
+    CoordinatorRuleRecord, BiomeEvent, BiomeEventWithPayload, BiomeRecallItem, BiomeRecallRequest,
+    BiomeSearchQuery,
     CreateApiTokenRequest, CreateApiTokenResponse, CreateNoteRequest, CreateTeamInviteRequest,
     CreateTeamRequest, CreateThreadRequest, DaemonEventInput, DevLoginRequest, HookRecord,
     JoinTeamInviteRequest, Note, NoteAttachment, NoteWithContent, PostThreadMessageRequest,
@@ -143,6 +144,7 @@ pub fn build_router_with_extension(state: Arc<AppState>, extra_routes: Router<Ar
         .route("/api/v1/teams/{team_id}/settings", get(get_team_settings).put(update_team_settings))
         .route("/api/v1/sessions/sync", post(sync_session_across_teams))
         .route("/api/v1/sessions/updates", get(get_session_updates))
+        .route("/api/v1/sessions/recall", post(recall_session_context))
         .route("/api/v1/teams/{team_id}/sessions", post(register_team_session).get(list_team_sessions))
         .route("/api/v1/teams/{team_id}/sessions/{session_ref}", get(get_team_session))
         .route("/api/v1/teams/{team_id}/sessions/{session_ref}/turns", post(append_team_session_turn))
@@ -2793,6 +2795,276 @@ async fn get_session_updates(
     Ok(Json(json!({
         "session_key": session_key, "cursor": now.to_rfc3339(),
         "inbox_messages": inbox_messages, "team_events": team_events,
+    })))
+}
+
+fn is_boilerplate_push_noise(item_kind: &str, title: &str, content: &str) -> bool {
+    if item_kind != "event" {
+        return false;
+    }
+    let t = title.trim();
+    if !t.starts_with("Push to ") {
+        return false;
+    }
+    let c = content.trim();
+    c.is_empty() || c.eq_ignore_ascii_case(t) || c.len() <= t.len().saturating_add(4)
+}
+
+async fn resolve_recall_filter_target(
+    state: &Arc<AppState>,
+    team_id: Option<Uuid>,
+) -> Option<(String, Option<String>, String)> {
+    if !crate::models::allows_local_model_providers(state) {
+        return None;
+    }
+    if let Some((url, model)) = crate::models::resolve_local_router_endpoint(&state.config) {
+        let key = std::env::var("LOCAL_MODEL_API_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        return Some((url, key, model));
+    }
+    let tid = team_id?;
+    let (resolved, _) = crate::models::resolve_effective_team_model_config(state, tid).await.ok()?;
+    let norm = biome_core::normalize_model_provider(&resolved.coordinator_provider)?;
+    if !matches!(norm, "local" | "ollama") {
+        return None;
+    }
+    let base_raw = resolve_team_secret(state, tid, "LOCAL_MODEL_BASE_URL")
+        .await
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("LOCAL_MODEL_BASE_URL").ok().filter(|s| !s.trim().is_empty()))?;
+    let trimmed = base_raw.trim().trim_end_matches('/');
+    let base_url = if trimmed.ends_with("/v1") {
+        trimmed.to_string()
+    } else {
+        format!("{}/v1", trimmed)
+    };
+    let key = resolve_team_secret(state, tid, "LOCAL_MODEL_API_KEY")
+        .await
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    Some((base_url, key, resolved.coordinator_model))
+}
+
+async fn recall_session_context(
+    State(state): App, AuthUser(user): AuthUser, Json(req): Json<BiomeRecallRequest>,
+) -> JsonRes {
+    let session_key = req.session_key.trim();
+    if session_key.is_empty() {
+        return Err(ApiError::bad_request("session_key is required"));
+    }
+    let prompt = req.prompt.trim();
+    let non_ws_chars = prompt.chars().filter(|c| !c.is_whitespace()).count();
+    let word_count = prompt.split_whitespace().count();
+    if prompt.is_empty() || (non_ws_chars < 18 && word_count < 4) {
+        return Ok(Json(json!({
+            "session_key": session_key,
+            "embedding_backend": "skipped",
+            "recall_filter": "skipped",
+            "items": [],
+        })));
+    }
+
+    let target_team_ids: Vec<Uuid> = if !req.team_ids.is_empty() {
+        let mut ids = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for tid in &req.team_ids {
+            if ids.len() >= 20 {
+                return Err(ApiError::bad_request("team_ids cannot exceed 20 teams"));
+            }
+            if seen.insert(*tid) {
+                require_team_member(&state, *tid, user.id).await?;
+                ids.push(*tid);
+            }
+        }
+        ids
+    } else {
+        match user.default_team_id {
+            Some(def_id) if state.metadata.get_membership(def_id, user.id).await?.is_some() => vec![def_id],
+            _ => {
+                let teams = state.metadata.list_user_teams(user.id).await?;
+                if teams.len() == 1 { vec![teams[0].team.id] } else { Vec::new() }
+            }
+        }
+    };
+
+    let limit = req.limit.unwrap_or(4).clamp(1, 8);
+    let candidate_limit = limit.saturating_mul(4).clamp(12, 24);
+    let exclude: std::collections::HashSet<Uuid> = req.exclude_item_ids.iter().copied().collect();
+    let filter_target = resolve_recall_filter_target(&state, target_team_ids.first().copied()).await;
+    let mut items: Vec<BiomeRecallItem> = Vec::new();
+    let mut seen_content_keys: std::collections::HashSet<(String, String, String)> = std::collections::HashSet::new();
+    let mut last_backend = String::new();
+
+    for team_id in &target_team_ids {
+        let (hits, backend) = hybrid_search_team(
+            &state, *team_id, prompt, None, None, None, None, false, candidate_limit,
+        )
+        .await?;
+        let threshold = req.min_score.map(|v| v.clamp(0.0, 1.0)).unwrap_or_else(|| {
+            if backend == "local_hash" {
+                0.20
+            } else if filter_target.is_some() {
+                0.42
+            } else {
+                0.56
+            }
+        });
+        last_backend = backend;
+        let mut per_session: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for hit in hits {
+            if !hit.score.is_finite() || hit.score < threshold {
+                continue;
+            }
+            if exclude.contains(&hit.item_id) {
+                continue;
+            }
+            if hit.session_key.as_deref() == Some(session_key) {
+                continue;
+            }
+            if matches!(hit.item_kind.as_str(), "session_turn" | "session_summary") {
+                if let Some(ref sk) = hit.session_key {
+                    let cnt = per_session.entry(sk.clone()).or_insert(0);
+                    if *cnt >= 1 {
+                        continue;
+                    }
+                    *cnt += 1;
+                }
+            }
+            let content = match hit.item_kind.as_str() {
+                "note" => match state.metadata.get_note(*team_id, hit.item_id).await.ok().flatten() {
+                    Some(note) => {
+                        let body = get_text_blob(&state, *team_id, &note.content_blob_uri).await.unwrap_or_default();
+                        if body.trim().is_empty() { hit.snippet.clone() } else { truncate_chars(body.trim(), 1200) }
+                    }
+                    None => hit.snippet.clone(),
+                },
+                "session_summary" => match state.metadata.get_session_summary(*team_id, hit.item_id).await.ok().flatten() {
+                    Some(s) if !s.summary.trim().is_empty() => truncate_chars(s.summary.trim(), 800),
+                    _ => hit.snippet.clone(),
+                },
+                _ => truncate_chars(hit.snippet.trim(), 600),
+            };
+            if is_boilerplate_push_noise(&hit.item_kind, &hit.title, &content) {
+                continue;
+            }
+            let dedup_key = (
+                hit.item_kind.clone(),
+                hit.title.trim().to_ascii_lowercase(),
+                content.trim().to_ascii_lowercase(),
+            );
+            if !seen_content_keys.insert(dedup_key) {
+                continue;
+            }
+            items.push(BiomeRecallItem {
+                team_id: *team_id,
+                item_kind: hit.item_kind,
+                item_id: hit.item_id,
+                provider_slug: hit.provider_slug,
+                title: hit.title,
+                content,
+                tags: hit.tags,
+                score: hit.score,
+                session_key: hit.session_key,
+                created_at: hit.created_at,
+            });
+        }
+    }
+
+    items.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| b.created_at.cmp(&a.created_at)));
+
+    let recall_filter_mode = if let Some((router_base, router_key, router_model)) = filter_target {
+        if items.is_empty() {
+            format!("local:{}", router_model)
+        } else {
+            items.truncate(8);
+            let candidates: Vec<crate::coordinator::RecallFilterCandidate> = items
+                .iter()
+                .map(|it| crate::coordinator::RecallFilterCandidate {
+                    id: it.item_id.to_string(),
+                    kind: it.item_kind.clone(),
+                    session_key: it.session_key.clone(),
+                    title: truncate_chars(&it.title, 200),
+                    snippet: truncate_chars(&it.content, 480),
+                    tags: it.tags.clone(),
+                    score: (it.score * 100.0).round() / 100.0,
+                })
+                .collect();
+            let timeout_ms = std::env::var("BIOME_RECALL_FILTER_TIMEOUT_MS")
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(4000);
+            match crate::coordinator::filter_recall_candidates_via_local_router(
+                &state.http_client,
+                &router_base,
+                router_key.as_deref(),
+                &router_model,
+                prompt,
+                req.cwd.as_deref(),
+                &candidates,
+                timeout_ms,
+            )
+            .await
+            {
+                Ok(kept_ids) => {
+                    let keep_set: std::collections::HashSet<String> = kept_ids.into_iter().collect();
+                    items.retain(|it| keep_set.contains(&it.item_id.to_string()));
+                    items.truncate(limit);
+                    format!("local:{}", router_model)
+                }
+                Err(e) => {
+                    tracing::warn!("local recall filter `{}` failed ({}); falling back to score threshold", router_model, e);
+                    if req.min_score.is_none() && last_backend != "local_hash" {
+                        items.retain(|it| it.score >= 0.56);
+                    }
+                    items.truncate(limit);
+                    "fallback_threshold".to_string()
+                }
+            }
+        }
+    } else {
+        items.truncate(limit);
+        "threshold_only".to_string()
+    };
+
+    if let Some(first) = items.first() {
+        let now = Utc::now();
+        let actor = match state.metadata.get_agent_session_by_key(first.team_id, session_key).await.ok().flatten() {
+            Some(s) => session_stream_label(&s),
+            None => session_key.chars().take(16).collect(),
+        };
+        let summary = items.iter().take(3).map(|i| i.title.as_str()).collect::<Vec<_>>().join(", ");
+        let _ = state.metadata.create_event(BiomeEvent {
+            id: Uuid::new_v4(),
+            team_id: first.team_id,
+            source_kind: "hook".to_string(),
+            provider_slug: "biome-hook".to_string(),
+            event_type: "hook.context.recalled".to_string(),
+            external_id: None,
+            actor,
+            title: format!("Auto-recalled {} item(s) on prompt", items.len()),
+            summary: truncate_chars(&summary, 240),
+            tags: vec!["hook".to_string(), "recall".to_string()],
+            payload_blob_uri: String::new(),
+            payload_sha256: String::new(),
+            payload_size_bytes: 0,
+            metadata: json!({
+                "session_key": session_key,
+                "recalled": items.len(),
+                "recall_filter": recall_filter_mode,
+            }),
+            occurred_at: now,
+            ingested_at: now,
+        }).await;
+    }
+
+    Ok(Json(json!({
+        "session_key": session_key,
+        "embedding_backend": last_backend,
+        "recall_filter": recall_filter_mode,
+        "items": items,
     })))
 }
 

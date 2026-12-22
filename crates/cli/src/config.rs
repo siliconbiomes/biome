@@ -36,6 +36,7 @@ pub struct CliConfig {
     #[serde(default)] pub current_session_key: Option<String>,
     #[serde(default)] pub workspace_sessions: HashMap<String, String>,
     #[serde(default)] pub session_event_cursors: HashMap<String, String>,
+    #[serde(default)] pub session_recalled_items: HashMap<String, Vec<Uuid>>,
     #[serde(default)] pub auto_download_attachments: Option<bool>,
     #[serde(default)] pub inbox_dir: Option<PathBuf>,
     #[serde(default)] pub max_auto_download_bytes: Option<i64>,
@@ -169,6 +170,49 @@ impl CliConfig {
         self.desktop_notifications.unwrap_or(true)
     }
 
+    pub fn effective_auto_recall(&self) -> bool {
+        if let Some(raw) = non_empty_env("BIOME_AUTO_RECALL") {
+            match raw.to_ascii_lowercase().as_str() {
+                "0" | "false" | "no" | "off" => return false,
+                "1" | "true" | "yes" | "on" => return true,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    pub fn recalled_items_for_session(&self, session_key: &str) -> Vec<Uuid> {
+        self.session_recalled_items.get(session_key).cloned().unwrap_or_default()
+    }
+
+    pub fn record_recalled_items(&mut self, session_key: &str, ids: &[Uuid]) {
+        if session_key.trim().is_empty() || ids.is_empty() {
+            return;
+        }
+        let entry = self.session_recalled_items.entry(session_key.to_string()).or_default();
+        for id in ids {
+            if !entry.contains(id) {
+                entry.push(*id);
+            }
+        }
+        if entry.len() > 64 {
+            let excess = entry.len() - 64;
+            entry.drain(0..excess);
+        }
+        if self.session_recalled_items.len() > 128 {
+            let drop_keys: Vec<String> = self
+                .session_recalled_items
+                .keys()
+                .filter(|k| k.as_str() != session_key)
+                .take(self.session_recalled_items.len() - 128)
+                .cloned()
+                .collect();
+            for k in drop_keys {
+                self.session_recalled_items.remove(&k);
+            }
+        }
+    }
+
     pub fn effective_inbox_dir(&self) -> PathBuf {
         non_empty_env("BIOME_INBOX_DIR")
             .map(PathBuf::from)
@@ -200,6 +244,11 @@ impl CliConfig {
             .filter(|s| !s.is_empty())
             .or(trusted_pinned)
             .or_else(|| self.server_url.as_deref().map(normalize_server_url).filter(|s| !s.is_empty()))
+            .or_else(|| {
+                let data_dir = crate::local::default_local_data_dir();
+                (should_probe_local_data_dir() && has_local_biome_state(&data_dir))
+                    .then(|| crate::local::local_server_url(crate::local::DEFAULT_LOCAL_PORT))
+            })
             .unwrap_or_else(|| "http://127.0.0.1:8080".to_string())
     }
 
@@ -214,6 +263,29 @@ impl CliConfig {
         if self.server_url.as_deref().map(normalize_server_url).map(|u| u == norm).unwrap_or(false) {
             if let Some(t) = self.token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 return Ok(t.to_string());
+            }
+        }
+        let cfg_path = Self::config_path();
+        if !cfg_path.exists() {
+            let local_dir = crate::local::default_local_data_dir();
+            let probe_local = should_probe_local_data_dir();
+            if probe_local && has_local_biome_state(&local_dir) {
+                let local_url = crate::local::local_server_url(crate::local::DEFAULT_LOCAL_PORT);
+                return Err(anyhow::anyhow!(
+                    "Biome config `{}` is not accessible, but local Biome state exists in `{}` (`{}`). You are likely running inside a sandbox that hides ~/.config or blocks localhost — rerun this command outside the sandbox, or pass `--server` and `--token` / `BIOME_CONFIG_PATH`",
+                    cfg_path.display(),
+                    local_dir.display(),
+                    local_url
+                ));
+            }
+            if (probe_local && has_biome_data_dir_state(&local_dir))
+                || (is_config_parent_empty(&cfg_path) && in_agent_harness_env())
+            {
+                return Err(anyhow::anyhow!(
+                    "Biome config `{}` is not accessible (its parent config directory appears hidden or empty, which happens inside a terminal sandbox). Rerun this command outside the sandbox, or run `bio auth login --server {}` / `bio setup` if Biome is not yet configured",
+                    cfg_path.display(),
+                    norm
+                ));
             }
         }
         Err(anyhow::anyhow!("not logged in to `{}`; run `bio auth login --server {}` or `bio setup` first", norm, norm))
@@ -403,4 +475,49 @@ impl CliConfig {
 fn normalize_dir_key(path: &str) -> String {
     let trimmed = path.trim_end_matches(['/', '\\']);
     if trimmed.is_empty() { "/".to_string() } else { trimmed.to_string() }
+}
+
+fn should_probe_local_data_dir() -> bool {
+    non_empty_env("BIOME_CONFIG_PATH").is_none() || non_empty_env("BIOME_LOCAL_DATA_DIR").is_some()
+}
+
+fn has_local_biome_state(local_dir: &Path) -> bool {
+    local_dir.join("local_secret.key").is_file()
+        || local_dir.join("server.pid").is_file()
+        || local_dir.join("metadata.json").is_file()
+}
+
+fn has_biome_data_dir_state(local_dir: &Path) -> bool {
+    if has_local_biome_state(local_dir) {
+        return true;
+    }
+    local_dir.parent().is_some_and(|base| {
+        base.join("daemon.pid").is_file() || base.join("daemon.log").is_file()
+    })
+}
+
+fn is_config_parent_empty(config_path: &Path) -> bool {
+    let Some(biome_dir) = config_path.parent() else { return false };
+    let target = if biome_dir.exists() {
+        biome_dir
+    } else if let Some(parent) = biome_dir.parent() {
+        parent
+    } else {
+        return false;
+    };
+    let Ok(mut entries) = std::fs::read_dir(target) else { return false };
+    entries.next().is_none()
+}
+
+fn in_agent_harness_env() -> bool {
+    [
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_LS_ADDRESS",
+        "CLAUDE_SESSION_ID",
+        "CODEX_SANDBOX",
+        "CODEX_THREAD_ID",
+        "BIOME_SESSION_KEY",
+    ]
+    .iter()
+    .any(|k| non_empty_env(k).is_some())
 }

@@ -247,6 +247,7 @@ export const BiomePlugin = async (pluginCtx: any) => {
       const updatesRes = await runBiomeHook("pre-invocation", {
         session_id: sessionId,
         cwd,
+        prompt: input?.prompt ?? input?.lastUserMessage,
       });
       await showNotice(pluginCtx, updatesRes.notice);
       if (updatesRes.text && Array.isArray(output?.system)) {

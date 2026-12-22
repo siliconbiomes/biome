@@ -211,6 +211,8 @@ providers:
     availableModels:
       coordinator:
         - qwen3:8b
+        - hf.co/siliconbiomes/biome-router-gemma4-e2b-gguf:Q4_K_M
+        - biome-router-gemma4-e2b
         - llama3.3
       scribe:
         - qwen3:8b
@@ -224,19 +226,21 @@ providers:
         - nomic-embed-text
         - mxbai-embed-large
   - slug: local
-    label: Local (OpenAI-compatible / LM Studio / vLLM)
+    label: Local (OpenAI-compatible / llama.cpp / LM Studio / vLLM)
     secretName: LOCAL_MODEL_BASE_URL
     requiresApiKey: false
-    defaultBaseUrl: http://127.0.0.1:1234/v1
+    defaultBaseUrl: http://127.0.0.1:17421/v1
     envVars:
+      - BIOME_LOCAL_ROUTER_URL
       - LOCAL_MODEL_BASE_URL
     models:
-      coordinator: qwen3:8b
+      coordinator: biome-router-gemma4-e2b
       scribe: qwen3:8b
       worker: qwen3:8b
       embedding: qwen3-embedding:0.6b
     availableModels:
       coordinator:
+        - biome-router-gemma4-e2b
         - qwen3:8b
       scribe:
         - qwen3:8b

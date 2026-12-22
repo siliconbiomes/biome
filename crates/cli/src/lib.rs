@@ -5,4 +5,5 @@ pub mod harness;
 pub mod local;
 pub mod notify;
 pub mod plugin;
+pub mod router;
 pub mod setup;

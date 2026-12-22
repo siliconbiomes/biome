@@ -172,6 +172,7 @@ cases:
           - "len(body.hits) >= 1"
           - 'body.hits[0].item_kind == "note"'
           - 'body.hits[0].title == "PostgreSQL Cloud SQL Sharding Runbook"'
+          - "body.hits[0].session_key == null"
           - "body.hits[0].score > 0"
 
       - step: http

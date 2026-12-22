@@ -45,6 +45,8 @@ pub struct ServerConfig {
     pub coordinator_api_url: Option<String>,
     pub coordinator_api_key: Option<String>,
     pub coordinator_model: Option<String>,
+    pub local_router_url: Option<String>,
+    pub local_router_model: String,
 }
 
 impl fmt::Debug for ServerConfig {
@@ -129,6 +131,8 @@ impl ServerConfig {
             coordinator_api_url: env_opt("COORDINATOR_API_URL"),
             coordinator_api_key: env_opt("COORDINATOR_API_KEY"),
             coordinator_model: env_opt("COORDINATOR_MODEL"),
+            local_router_url: env_opt("BIOME_LOCAL_ROUTER_URL"),
+            local_router_model: env_or("BIOME_LOCAL_ROUTER_MODEL", "biome-router-gemma4-e2b"),
         }
     }
 
@@ -148,6 +152,7 @@ impl ServerConfig {
             embedding_model: "local-hash".into(),
             embedding_dims: 128,
             llm_model: "local-extractive".into(),
+            local_router_model: "biome-router-gemma4-e2b".into(),
             ..Self::default()
         }
     }
@@ -187,6 +192,8 @@ impl ServerConfig {
             coordinator_api_url: env_opt("COORDINATOR_API_URL"),
             coordinator_api_key: env_opt("COORDINATOR_API_KEY"),
             coordinator_model: env_opt("COORDINATOR_MODEL"),
+            local_router_url: env_opt("BIOME_LOCAL_ROUTER_URL"),
+            local_router_model: env_or("BIOME_LOCAL_ROUTER_MODEL", "biome-router-gemma4-e2b"),
             ..Self::default()
         })
     }

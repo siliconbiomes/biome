@@ -268,6 +268,7 @@ export default function biomeExtension(pi: any) {
     const updatesRes = await runBiomeHook("pre-invocation", {
       session_id: sessionId,
       cwd,
+      prompt: event?.prompt ?? event?.text ?? event?.message,
     });
     showNotice(ctx, updatesRes.notice);
     if (updatesRes.text) {

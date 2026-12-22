@@ -172,7 +172,22 @@ cases:
           - "len(body.hits) >= 1"
           - 'body.hits[0].item_kind == "session_summary"'
           - 'body.hits[0].provider_slug == "scribe"'
+          - 'body.hits[0].session_key == "agy-infra-1"'
           - 'body.hits[0].title contains "Antigravity Infra Agent"'
+
+      - step: http
+        method: POST
+        path: "/api/v1/teams/{{ vars.team_a }}/search"
+        headers:
+          Authorization: "Bearer {{ vars.mate_token }}"
+        body:
+          query: "pgbouncer transaction pooling Cloud SQL"
+          kind: "session_turn"
+        expect_status: 200
+        assert:
+          - "len(body.hits) >= 1"
+          - 'body.hits[0].item_kind == "session_turn"'
+          - 'body.hits[0].session_key == "agy-infra-1"'
 
       - step: http
         method: GET

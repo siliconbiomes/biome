@@ -220,7 +220,7 @@ row_mapper!(row_to_thread_message => ThreadMessage { id, thread_id, team_id, sen
 row_mapper!(row_to_coordinator_rule => CoordinatorRuleRecord { id, team_id, slug, name, yaml_spec, enabled, created_by, created_at, updated_at });
 row_mapper!(row_to_team_secret => TeamSecretRecord { id, team_id, name, description, encrypted_value, created_by, created_at, updated_at });
 row_mapper!(row_to_team_secret_metadata => TeamSecretMetadata { id, team_id, name, description, created_by, created_at, updated_at });
-row_mapper!(row_to_search_hit => BiomeSearchHit { item_kind, item_id, provider_slug, event_type, title, snippet, tags, score, valid_until, created_at });
+row_mapper!(row_to_search_hit => BiomeSearchHit { item_kind, item_id, provider_slug, event_type, title, snippet, tags, score, session_key, valid_until, created_at });
 row_mapper!(row_to_scribe_config => ScribeConfig { team_id, enabled, auto_write_notes, note_every_n_turns, updated_at });
 fn row_to_coordinator_config(r: &PgRow) -> CoordinatorConfig {
     let worker_skills_val: serde_json::Value = r.get("worker_skills");
@@ -746,14 +746,25 @@ impl MetadataStore for PostgresMetadataStore {
             _ => ("embedding_vec <=> $2::vector".to_string(), ", created_at DESC"),
         };
         let rows = pg_q!(&self.pool, fetch_all, &format!(
-            "SELECT item_kind, item_id, provider_slug, event_type, title, snippet, tags, \
-             CASE WHEN ({dist_expr}) = 'NaN'::double precision THEN 0.0 ELSE (1.0 - ({dist_expr}))::double precision END AS score, valid_until, created_at \
-             FROM biome_embeddings \
-             WHERE team_id = $1 AND embedding_vec IS NOT NULL AND vector_dims(embedding_vec) = {dims} \
-               AND ($3::text IS NULL OR provider_slug = $3) AND ($4::text IS NULL OR item_kind = $4) \
-               AND ($5::text IS NULL OR event_type = $5) AND ($6::text IS NULL OR $6 = ANY(tags)) \
-               AND ($7::bool = TRUE OR valid_until IS NULL OR valid_until > NOW()) \
-             ORDER BY {dist_expr} ASC{order_suffix} LIMIT $8"
+            "WITH top_hits AS ( \
+               SELECT item_kind, item_id, provider_slug, event_type, title, snippet, tags, \
+                 CASE WHEN ({dist_expr}) = 'NaN'::double precision THEN 0.0 ELSE (1.0 - ({dist_expr}))::double precision END AS score, \
+                 valid_until, created_at \
+               FROM biome_embeddings \
+               WHERE team_id = $1 AND embedding_vec IS NOT NULL AND vector_dims(embedding_vec) = {dims} \
+                 AND ($3::text IS NULL OR provider_slug = $3) AND ($4::text IS NULL OR item_kind = $4) \
+                 AND ($5::text IS NULL OR event_type = $5) AND ($6::text IS NULL OR $6 = ANY(tags)) \
+                 AND ($7::bool = TRUE OR valid_until IS NULL OR valid_until > NOW()) \
+               ORDER BY {dist_expr} ASC{order_suffix} LIMIT $8 \
+             ) \
+             SELECT h.item_kind, h.item_id, h.provider_slug, h.event_type, h.title, h.snippet, h.tags, \
+               h.score, COALESCE(st_sess.session_key, ss_sess.session_key) AS session_key, \
+               h.valid_until, h.created_at \
+             FROM top_hits h \
+             LEFT JOIN session_turns st ON h.item_kind = 'session_turn' AND st.id = h.item_id AND st.team_id = $1 \
+             LEFT JOIN agent_sessions st_sess ON st_sess.id = st.session_id AND st_sess.team_id = $1 \
+             LEFT JOIN agent_sessions ss_sess ON h.item_kind = 'session_summary' AND ss_sess.id = h.item_id AND ss_sess.team_id = $1 \
+             ORDER BY h.score DESC, h.created_at DESC"
         ), team_id, &query_vec_literal, provider, kind, event_type, tag, include_superseded, clamped_limit);
         Ok(rows.iter().map(row_to_search_hit).collect())
     }
@@ -1862,10 +1873,23 @@ impl MetadataStore for MemoryMetadataStore {
             item_kind: e.item_kind.clone(), item_id: e.item_id, provider_slug: e.provider_slug.clone(),
             event_type: e.event_type.clone(), title: e.title.clone(), snippet: e.snippet.clone(),
             tags: e.tags.clone(), score: cosine_similarity(query_embedding, &e.embedding),
-            valid_until: e.valid_until, created_at: e.created_at,
+            session_key: None, valid_until: e.valid_until, created_at: e.created_at,
         }).collect();
         hits.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.created_at.cmp(&a.created_at)));
         hits.truncate(limit);
+        for hit in &mut hits {
+            hit.session_key = match hit.item_kind.as_str() {
+                "session_turn" => st.session_turns.iter()
+                    .find(|t| t.team_id == team_id && t.id == hit.item_id)
+                    .and_then(|t| st.sessions.get(&t.session_id))
+                    .filter(|s| s.team_id == team_id)
+                    .map(|s| s.session_key.clone()),
+                "session_summary" => st.sessions.get(&hit.item_id)
+                    .filter(|s| s.team_id == team_id)
+                    .map(|s| s.session_key.clone()),
+                _ => None,
+            };
+        }
         Ok(hits)
     }
 

@@ -23,24 +23,36 @@ impl Api {
         format!("{}{}", self.server, path)
     }
 
+    fn map_transport_err(&self, err: reqwest::Error) -> anyhow::Error {
+        if err.is_connect() {
+            anyhow::anyhow!(
+                "could not connect to Biome server `{}`: {} (if running inside a sandbox, localhost/network access may be blocked — rerun outside the sandbox)",
+                self.server,
+                err
+            )
+        } else {
+            err.into()
+        }
+    }
+
     pub async fn get(&self, path: &str) -> Result<Response> {
-        Ok(self.http.get(self.url(path)).bearer_auth(&self.token).send().await?)
+        self.http.get(self.url(path)).bearer_auth(&self.token).send().await.map_err(|e| self.map_transport_err(e))
     }
 
     pub async fn get_query(&self, path: &str, params: &[(&str, String)]) -> Result<Response> {
-        Ok(self.http.get(self.url(path)).query(params).bearer_auth(&self.token).send().await?)
+        self.http.get(self.url(path)).query(params).bearer_auth(&self.token).send().await.map_err(|e| self.map_transport_err(e))
     }
 
     pub async fn post<B: Serialize + ?Sized>(&self, path: &str, body: &B) -> Result<Response> {
-        Ok(self.http.post(self.url(path)).bearer_auth(&self.token).json(body).send().await?)
+        self.http.post(self.url(path)).bearer_auth(&self.token).json(body).send().await.map_err(|e| self.map_transport_err(e))
     }
 
     pub async fn put<B: Serialize + ?Sized>(&self, path: &str, body: &B) -> Result<Response> {
-        Ok(self.http.put(self.url(path)).bearer_auth(&self.token).json(body).send().await?)
+        self.http.put(self.url(path)).bearer_auth(&self.token).json(body).send().await.map_err(|e| self.map_transport_err(e))
     }
 
     pub async fn delete(&self, path: &str) -> Result<Response> {
-        Ok(self.http.delete(self.url(path)).bearer_auth(&self.token).send().await?)
+        self.http.delete(self.url(path)).bearer_auth(&self.token).send().await.map_err(|e| self.map_transport_err(e))
     }
 
     pub async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {

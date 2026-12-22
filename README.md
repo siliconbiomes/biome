@@ -81,7 +81,7 @@ Ask your agent to plug in any source or harness — `incident.io`, Linear, Sentr
 
 ---
 
-## Quick Start (2 minutes, zero webhooks needed)
+## Quick Start
 
 Install the prebuilt single binary and press **Enter** on **Quick start locally** (macOS & Linux):
 

@@ -368,7 +368,31 @@ dto! {
         pub snippet: String,
         pub tags: Vec<String>,
         pub score: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub session_key: Option<String>,
         pub valid_until: Option<DateTime<Utc>>,
+        pub created_at: DateTime<Utc>,
+    }
+    pub struct BiomeRecallRequest {
+        #[serde(default)] pub team_ids: Vec<Uuid>,
+        pub session_key: String,
+        pub prompt: String,
+        pub cwd: Option<String>,
+        #[serde(default)] pub exclude_item_ids: Vec<Uuid>,
+        pub limit: Option<usize>,
+        pub min_score: Option<f64>,
+    }
+    pub struct BiomeRecallItem {
+        pub team_id: Uuid,
+        pub item_kind: String,
+        pub item_id: Uuid,
+        pub provider_slug: String,
+        pub title: String,
+        pub content: String,
+        pub tags: Vec<String>,
+        pub score: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub session_key: Option<String>,
         pub created_at: DateTime<Utc>,
     }
     pub struct AgentSession {

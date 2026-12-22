@@ -20,6 +20,9 @@ use biome_cli::notify::{
     send_test_notification, validate_notify_url, validate_ntfy_topic,
 };
 use biome_cli::plugin::{auto_download_message_attachments, install_plugin, is_loopback_server, local_hostname, run_plugin_hook};
+use biome_cli::router::{
+    pull_router_model, router_status, start_local_router, stop_local_router, DEFAULT_ROUTER_PORT,
+};
 use biome_cli::setup::{
     browser_google_login, browser_openrouter_login, build_slack_app_manifest_url,
     build_slack_app_manifest_yaml, run_setup_command, slugify_team_name as setup_slugify_team_name,
@@ -98,6 +101,7 @@ enum Commands {
         #[arg(long)] config_path: Option<PathBuf>,
         #[arg(long)] home_dir: Option<PathBuf>,
         #[arg(long, default_value_t = false)] no_daemon: bool,
+        #[arg(long, default_value_t = false)] no_router: bool,
         #[arg(long, default_value_t = false)] non_interactive: bool,
     },
     Config { #[command(subcommand)] action: Option<ConfigCommands> },
@@ -119,7 +123,33 @@ enum Commands {
         #[arg(long)] team: Option<Uuid>,
     },
     Notify { #[command(subcommand)] action: NotifyCommands },
+    Router { #[command(subcommand)] action: RouterCommands },
     Skills { #[command(subcommand)] action: SkillsCommands },
+}
+
+#[derive(Subcommand)]
+enum RouterCommands {
+    Pull {
+        #[arg(long)] url: Option<String>,
+        #[arg(long)] model_path: Option<PathBuf>,
+        #[arg(long, default_value_t = false)] force: bool,
+        #[arg(long, default_value_t = false)] no_runtime: bool,
+    },
+    Start {
+        #[arg(long, default_value_t = DEFAULT_ROUTER_PORT)] port: u16,
+        #[arg(long)] model_path: Option<PathBuf>,
+        #[arg(long)] data_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 8192)] ctx_size: u32,
+    },
+    Stop {
+        #[arg(long, default_value_t = DEFAULT_ROUTER_PORT)] port: u16,
+        #[arg(long)] data_dir: Option<PathBuf>,
+    },
+    Status {
+        #[arg(long, default_value_t = DEFAULT_ROUTER_PORT)] port: u16,
+        #[arg(long)] model_path: Option<PathBuf>,
+        #[arg(long)] data_dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -615,7 +645,9 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    if !matches!(cli.command, Commands::Server { .. } | Commands::Setup { .. } | Commands::Config { .. } | Commands::Skills { .. }) {
+    if !matches!(cli.command, Commands::Server { .. } | Commands::Setup { .. } | Commands::Config { .. } | Commands::Skills { .. })
+        && (cli.server.is_some() || cfg.server_url.is_some() || !cfg.servers.is_empty())
+    {
         maybe_autostart_local_server(&server).await;
     }
 
@@ -1367,9 +1399,11 @@ async fn main() -> Result<()> {
             local, custom, local_port, local_data_dir, dev_email, team_slug, team_name, invite,
             model_provider, model_api_key, auto_join_domain, no_github_provider,
             gitlab_provider, slack_provider, github_repo, slack_signing_secret,
-            plugin, preferred_harness, worker_model, plugin_root, config_path, home_dir, no_daemon, non_interactive,
+            plugin, preferred_harness, worker_model, plugin_root, config_path, home_dir, no_daemon, no_router, non_interactive,
         } => {
             let start_daemon = !no_daemon && config_path.is_none();
+            let skip_router_env = std::env::var("BIOME_SKIP_ROUTER_SETUP").ok().as_deref() == Some("1");
+            let with_router = !no_router && !skip_router_env && config_path.is_none();
             let res = run_setup_command(SetupOptions {
                 server_url: cli.server.clone(), local_mode: local, custom, local_port, local_data_dir,
                 token: cli.token, dev_email, team_slug, team_name, invite_code: invite,
@@ -1380,7 +1414,7 @@ async fn main() -> Result<()> {
                 github_repo, slack_signing_secret, plugins: plugin, preferred_harness, worker_model,
                 notify_channel: None, notify_url: None,
                 plugin_root_override: plugin_root, config_path_override: config_path,
-                home_override: home_dir, start_daemon, non_interactive,
+                home_override: home_dir, start_daemon, with_router, non_interactive,
             }).await?;
             if non_interactive { print_json(&res)?; }
         }
@@ -1782,6 +1816,24 @@ async fn main() -> Result<()> {
                         "remaining": cfg.worker_skill_sources.len(),
                     }))?;
                 }
+            }
+        },
+        Commands::Router { action } => match action {
+            RouterCommands::Pull { url, model_path, force, no_runtime } => {
+                let res = pull_router_model(url, model_path, force, !no_runtime).await?;
+                print_json(&res)?;
+            }
+            RouterCommands::Start { port, model_path, data_dir, ctx_size } => {
+                let status = start_local_router(port, model_path, data_dir, ctx_size).await?;
+                print_json(&status)?;
+            }
+            RouterCommands::Stop { port, data_dir } => {
+                let stopped = stop_local_router(port, data_dir).await?;
+                print_json(&json!({ "stopped": stopped, "port": port }))?;
+            }
+            RouterCommands::Status { port, model_path, data_dir } => {
+                let status = router_status(port, model_path, data_dir).await;
+                print_json(&status)?;
             }
         },
     }

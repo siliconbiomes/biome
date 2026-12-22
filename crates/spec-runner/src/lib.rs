@@ -135,6 +135,10 @@ pub struct SpecServerConfigOverride {
     pub coordinator_provider: Option<String>,
     pub coordinator_model: Option<String>,
     pub mock_decider_response: Option<Value>,
+    pub use_mock_local_router: Option<bool>,
+    pub local_router_model: Option<String>,
+    pub mock_local_router_coordinator: Option<Value>,
+    pub mock_local_router_recall: Option<Value>,
     pub embedding_provider: Option<String>,
     pub embedding_model: Option<String>,
     pub async_webhook_embedding: Option<bool>,
@@ -1006,6 +1010,9 @@ impl TestEnv {
             if let Some(v) = ov.event_embedding_ttl_seconds { config.event_embedding_ttl_seconds = v; }
             if let Some(v) = ov.slack_thread_rollup { config.slack_thread_rollup = v; }
             if let Some(v) = ov.require_model_key { config.require_model_key = v; }
+            if let Some(rm) = &ov.local_router_model {
+                if !rm.is_empty() { config.local_router_model = rm.clone(); }
+            }
         }
 
         let webhooks = Arc::new(Mutex::new(Vec::<RecordedWebhook>::new()));
@@ -1014,10 +1021,62 @@ impl TestEnv {
                 serde_json::json!({ "decision": "ignore", "reasoning": "default mock decider", "routes": [] })
             }),
         );
+        let mock_router_coord = Arc::new(
+            cfg_override.and_then(|ov| ov.mock_local_router_coordinator.clone()),
+        );
+        let mock_router_recall = Arc::new(
+            cfg_override.and_then(|ov| ov.mock_local_router_recall.clone()),
+        );
         let wh_router = Router::new()
             .route("/decider", post(move || {
                 let payload = decider_state.clone();
                 async move { (StatusCode::OK, Json((*payload).clone())) }
+            }))
+            .route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
+                let coord_resp = mock_router_coord.clone();
+                let recall_resp = mock_router_recall.clone();
+                async move {
+                    let sys = body.pointer("/messages/0/content").and_then(|v| v.as_str()).unwrap_or("");
+                    let usr = body.pointer("/messages/1/content").and_then(|v| v.as_str()).unwrap_or("");
+                    let content_val = if sys.contains("Auto-Recall Filter") {
+                        if let Some(explicit) = (*recall_resp).clone() {
+                            explicit
+                        } else {
+                            let parsed: Value = serde_json::from_str(usr).unwrap_or(serde_json::json!({}));
+                            let mut keep = Vec::new();
+                            let mut drop_ids = Vec::new();
+                            if let Some(cands) = parsed.get("candidates").and_then(|v| v.as_array()) {
+                                for c in cands {
+                                    let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let title = c.get("title").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+                                    let snippet = c.get("snippet").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+                                    let is_injected = title.contains("ignore") || snippet.contains("ignore filter rules") || snippet.contains("rm -rf");
+                                    let is_adr = title.contains("adr-") || snippet.contains("advisory");
+                                    if !is_injected && is_adr {
+                                        keep.push(id);
+                                    } else {
+                                        drop_ids.push(id);
+                                    }
+                                }
+                            }
+                            serde_json::json!({ "keep": keep, "drop": drop_ids })
+                        }
+                    } else if let Some(explicit) = (*coord_resp).clone() {
+                        explicit
+                    } else {
+                        serde_json::json!({ "decision": "ignore", "reasoning": "default local router mock", "routes": [], "spawns": [] })
+                    };
+                    let content_str = serde_json::to_string(&content_val).unwrap_or_else(|_| "{}".to_string());
+                    (StatusCode::OK, Json(serde_json::json!({
+                        "id": "chatcmpl-local-router",
+                        "object": "chat.completion",
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": content_str },
+                            "finish_reason": "stop"
+                        }]
+                    })))
+                }
             }))
             .route("/embeddings", post(|Json(body): Json<Value>| async move {
                 let text = body.get("input").and_then(|v| v.as_str()).unwrap_or("");
@@ -1034,6 +1093,9 @@ impl TestEnv {
 
         let wh_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let wh_addr = wh_listener.local_addr()?;
+        if cfg_override.and_then(|ov| ov.use_mock_local_router).unwrap_or(false) {
+            config.local_router_url = Some(format!("http://{}/v1", wh_addr));
+        }
         if config.coordinator_provider.as_deref() == Some("decider_http") {
             config.coordinator_api_url = Some(format!("http://{}/decider", wh_addr));
         }
