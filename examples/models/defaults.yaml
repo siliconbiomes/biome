@@ -6,7 +6,7 @@ defaults:
     model: gemini-4-carbon-high
   scribe:
     provider: gemini
-    model: gemini-4-argon-high
+    model: gemini-4-helium-high
   worker:
     provider: gemini
     model: gemini-4-neon-high
@@ -43,23 +43,24 @@ providers:
       - GOOGLE_API_KEY
     models:
       coordinator: gemini-4-carbon-high
-      scribe: gemini-4-argon-high
+      scribe: gemini-4-helium-high
       worker: gemini-4-neon-high
       embedding: gemini-embedding-2
     availableModels:
       coordinator:
         - gemini-4-carbon-high
-        - gemini-4-argon-high
+        - gemini-4-helium-high
         - gemini-4-neon-high
         - gemini-3.8-flash
       scribe:
+        - gemini-4-helium-high
         - gemini-4-argon-high
         - gemini-4-carbon-high
         - gemini-3.5-flash-lite
       worker:
         - gemini-4-neon-high
         - gemini-4-carbon-high
-        - gemini-4-argon-high
+        - gemini-4-helium-high
       embedding:
         - gemini-embedding-2
         - gemini-embedding-001
@@ -93,15 +94,16 @@ providers:
       - OPENROUTER_API_KEY
     models:
       coordinator: google/gemini-4-carbon-high
-      scribe: google/gemini-4-argon-high
+      scribe: google/gemini-4-helium-high
       worker: google/gemini-4-neon-high
       embedding: openai/text-embedding-3-small
     availableModels:
       coordinator:
         - google/gemini-4-carbon-high
-        - google/gemini-4-argon-high
+        - google/gemini-4-helium-high
         - anthropic/claude-haiku-5-5
       scribe:
+        - google/gemini-4-helium-high
         - google/gemini-4-argon-high
         - google/gemini-4-carbon-high
         - anthropic/claude-haiku-5-5
@@ -142,23 +144,24 @@ providers:
       - GOOGLE_CLOUD_API_KEY
     models:
       coordinator: gemini-4-carbon-high
-      scribe: gemini-4-argon-high
+      scribe: gemini-4-helium-high
       worker: gemini-4-neon-high
       embedding: gemini-embedding-2
     availableModels:
       coordinator:
         - gemini-4-carbon-high
-        - gemini-4-argon-high
+        - gemini-4-helium-high
         - gemini-4-neon-high
         - gemini-3.8-flash
       scribe:
+        - gemini-4-helium-high
         - gemini-4-argon-high
         - gemini-4-carbon-high
         - gemini-3.5-flash-lite
       worker:
         - gemini-4-neon-high
         - gemini-4-carbon-high
-        - gemini-4-argon-high
+        - gemini-4-helium-high
       embedding:
         - gemini-embedding-2
         - gemini-embedding-001

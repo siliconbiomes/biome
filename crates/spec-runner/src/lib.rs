@@ -895,11 +895,11 @@ spec:
             if keys_single != vec![("cli".to_string(), "claude".to_string())] {
                 bail!("unexpected single-CLI collected keys: {:?}", keys_single);
             }
-            if app.default_model_preview_for_role("coordinator") != "claude-haiku-5-5"
+            if app.default_model_preview_for_role("coordinator") != "biome-router-gemma4-e2b, local"
                 || app.default_model_preview_for_role("worker") != "claude-sonnet-5-5"
             {
                 bail!(
-                    "expected real Claude models for claude subscription, got coord={} worker={}",
+                    "expected local Gemma 4 coordinator and real Claude worker for claude subscription, got coord={} worker={}",
                     app.default_model_preview_for_role("coordinator"),
                     app.default_model_preview_for_role("worker")
                 );
@@ -912,8 +912,8 @@ spec:
             }
 
             app.select_local_subscription("agy");
-            if app.default_model_preview_for_role("coordinator") != "gemini-4-carbon-high"
-                || app.default_model_preview_for_role("scribe") != "gemini-4-argon-high"
+            if app.default_model_preview_for_role("coordinator") != "biome-router-gemma4-e2b, local"
+                || app.default_model_preview_for_role("scribe") != "gemini-4-helium-high"
                 || app.default_model_preview_for_role("worker") != "gemini-4-neon-high"
             {
                 bail!("unexpected default models for agy subscription");

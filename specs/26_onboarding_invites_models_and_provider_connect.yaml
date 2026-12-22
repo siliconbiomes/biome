@@ -101,7 +101,7 @@ cases:
       - "Worker:"
       - "Embeddings:"
       - "default (gemini-4-carbon-high)"
-      - "default (gemini-4-argon-high)"
+      - "default (gemini-4-helium-high)"
       - "default (gemini-4-neon-high)"
       - "default (gemini-embedding-2)"
 
@@ -111,7 +111,9 @@ cases:
     expect_contains:
       - "Models"
       - "Coordinator:"
+      - "default (biome-router-gemma4-e2b, local)"
       - "Scribe:"
+      - "default (gemini-4-helium-high)"
       - "Worker:"
     expect_not_contains:
       - "Embeddings:"
@@ -184,7 +186,7 @@ cases:
           - 'body.auto_join_domain == "acme.io"'
           - "body.models.all_keys_ready == true"
           - 'body.models.coordinator.spec == "gemini/gemini-4-carbon-high"'
-          - 'body.models.scribe.spec == "gemini/gemini-4-argon-high"'
+          - 'body.models.scribe.spec == "gemini/gemini-4-helium-high"'
           - 'body.models.embedding.spec == "gemini/gemini-embedding-2"'
 
       - step: cli
@@ -383,7 +385,7 @@ cases:
         assert:
           - "body.models.all_keys_ready == true"
           - 'body.models.coordinator.spec == "gemini/gemini-4-carbon-high"'
-          - 'body.models.scribe.spec == "gemini/gemini-4-argon-high"'
+          - 'body.models.scribe.spec == "gemini/gemini-4-helium-high"'
           - 'body.models.embedding.spec == "gemini/gemini-embedding-2"'
 
   - name: "Team models YAML mixes Anthropic, Gemini, OpenAI, and supports key-free local Ollama models"

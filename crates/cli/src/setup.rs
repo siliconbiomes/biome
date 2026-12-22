@@ -59,8 +59,8 @@ const LOCAL_SUBSCRIPTION_HARNESSES: &[(&str, &str)] = &[
 
 fn cli_harness_models_for_role(harness: &str, role: &str) -> &'static [&'static str] {
     match (harness, role) {
-        ("agy", "coordinator") => &["gemini-4-carbon-high", "gemini-4-argon-high", "gemini-4-neon-high", "claude-sonnet-5-5", "claude-haiku-5-5"],
-        ("agy", "scribe") => &["gemini-4-argon-high", "gemini-4-carbon-high", "claude-haiku-5-5", "claude-sonnet-5-5"],
+        ("agy", "coordinator") => &["gemini-4-carbon-high", "gemini-4-helium-high", "gemini-4-neon-high", "claude-sonnet-5-5", "claude-haiku-5-5"],
+        ("agy", "scribe") => &["gemini-4-helium-high", "gemini-4-argon-high", "gemini-4-carbon-high", "claude-haiku-5-5", "claude-sonnet-5-5"],
         ("agy", "worker") => &["gemini-4-neon-high", "gemini-4-carbon-high", "claude-sonnet-5-5", "claude-opus-5-5"],
         ("claude", "coordinator") => &["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
         ("claude", "scribe") => &["claude-haiku-5-5", "claude-sonnet-5-5"],
@@ -68,11 +68,11 @@ fn cli_harness_models_for_role(harness: &str, role: &str) -> &'static [&'static 
         ("codex", "coordinator") => &["gpt-6.2-sol", "gpt-6-luna"],
         ("codex", "scribe") => &["gpt-6-luna", "gpt-6.2-sol"],
         ("codex", "worker") => &["gpt-6.2-sol", "gpt-6-luna"],
-        ("gemini", "coordinator") => &["gemini-4-carbon-high", "gemini-4-argon-high", "gemini-4-neon-high", "gemini-3.8-flash"],
-        ("gemini", "scribe") => &["gemini-4-argon-high", "gemini-4-carbon-high", "gemini-3.5-flash-lite"],
-        ("gemini", "worker") => &["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-argon-high"],
-        (_, "coordinator") => &["gemini-4-carbon-high", "gemini-4-argon-high", "claude-haiku-5-5", "claude-sonnet-5-5", "gpt-6.2-sol"],
-        (_, "scribe") => &["gemini-4-argon-high", "claude-haiku-5-5", "gpt-6-luna"],
+        ("gemini", "coordinator") => &["gemini-4-carbon-high", "gemini-4-helium-high", "gemini-4-neon-high", "gemini-3.8-flash"],
+        ("gemini", "scribe") => &["gemini-4-helium-high", "gemini-4-argon-high", "gemini-4-carbon-high", "gemini-3.5-flash-lite"],
+        ("gemini", "worker") => &["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-helium-high"],
+        (_, "coordinator") => &["gemini-4-carbon-high", "gemini-4-helium-high", "claude-haiku-5-5", "claude-sonnet-5-5", "gpt-6.2-sol"],
+        (_, "scribe") => &["gemini-4-helium-high", "claude-haiku-5-5", "gpt-6-luna"],
         (_, "worker") => &["gemini-4-neon-high", "claude-sonnet-5-5", "claude-opus-5-5", "gpt-6.2-sol"],
         _ => &[],
     }
@@ -855,6 +855,9 @@ impl WizardApp {
             "embedding" => cat.defaults.embedding.model.as_str(),
             _ => "default",
         };
+        if self.local_mode && role == "coordinator" {
+            return "biome-router-gemma4-e2b, local".to_string();
+        }
         if has("anthropic") && has("gemini") {
             return fallback.to_string();
         }
@@ -886,6 +889,13 @@ impl WizardApp {
 
     pub fn role_model_options(&self, role: &str) -> Vec<(String, String)> {
         let mut opts = vec![("default".to_string(), format!("default ({})", self.default_model_preview_for_role(role)))];
+        let mut seen = HashSet::new();
+        if self.local_mode && role == "coordinator" {
+            let local_val = format!("local/{}", crate::router::DEFAULT_ROUTER_MODEL_ID);
+            if seen.insert(local_val.clone()) {
+                opts.push((local_val, "biome-router-gemma4-e2b (local zero-token)".to_string()));
+            }
+        }
         let connected = self.connected_model_provider_slugs();
         let all = &biome_core::model_defaults_catalog().providers;
         let active: Vec<&biome_core::ProviderModelDefaults> = if connected.is_empty() {
@@ -893,7 +903,6 @@ impl WizardApp {
         } else {
             all.iter().filter(|p| connected.iter().any(|c| c.eq_ignore_ascii_case(&p.slug))).collect()
         };
-        let mut seen = HashSet::new();
         for prov in active {
             if prov.slug == "cli" {
                 let harness = self.active_cli_harness().unwrap_or_else(|| "auto".to_string());
@@ -1750,6 +1759,7 @@ async fn configure_team_models_and_domain(api: &Api, team_id: Uuid, opts: &Setup
             match trimmed_non_empty(opt.as_deref()) {
                 Some("default") | None => Some(
                     only_local
+                        .filter(|_| !(role == "coordinator" && opts.local_mode && opts.with_router))
                         .filter(|lp| biome_core::default_model_for_role(lp, role).is_some())
                         .map(|lp| format!("{}/default", lp))
                         .unwrap_or_else(|| "default".to_string()),
@@ -3297,6 +3307,9 @@ async fn finish_tui_setup(
                 let resolve_cli_role = |role_idx: usize, role: &str| -> String {
                     let val = app.selected_role_model_value(role_idx);
                     if val == "default" {
+                        if role == "coordinator" && app.local_mode {
+                            return "default".to_string();
+                        }
                         if let Some(ref h) = cli_only_harness {
                             let m = app.default_model_preview_for_role(role);
                             if !m.is_empty() && !m.eq_ignore_ascii_case("auto") {

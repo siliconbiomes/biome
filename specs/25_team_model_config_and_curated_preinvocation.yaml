@@ -44,7 +44,7 @@ cases:
           - 'body.models.scribe.configured == "default"'
           - 'body.models.embedding.configured == "default"'
           - 'body.models.coordinator.spec == "gemini/gemini-4-carbon-high"'
-          - 'body.models.scribe.spec == "gemini/gemini-4-argon-high"'
+          - 'body.models.scribe.spec == "gemini/gemini-4-helium-high"'
           - 'body.models.embedding.spec == "gemini/gemini-embedding-2"'
           - "body.coordinator.spawn_approval_required == true"
           - "body.scribe.enabled == true"
@@ -91,7 +91,7 @@ cases:
           - "body.models.explicit == false"
           - "body.models.all_keys_ready == true"
           - 'body.models.coordinator.spec == "gemini/gemini-4-carbon-high"'
-          - 'body.models.scribe.spec == "gemini/gemini-4-argon-high"'
+          - 'body.models.scribe.spec == "gemini/gemini-4-helium-high"'
           - 'body.models.embedding.spec == "gemini/gemini-embedding-2"'
 
       - step: http
