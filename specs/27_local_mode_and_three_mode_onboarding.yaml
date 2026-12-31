@@ -7,7 +7,7 @@ cases:
     expect_contains:
       - "● 1. Quick start locally (server, daemon, plugins — ready in seconds)"
       - "○ 2. Connect to a team or self-hosted server"
-      - "○ 3. Custom setup (models, providers, notifications)"
+      - "○ 3. Custom setup (models & providers)"
     expect_not_contains:
       - "GCP"
       - "┌───"

@@ -78,23 +78,10 @@ function runBiomeHook(event: string, payload: Record<string, unknown>): Promise<
   });
 }
 
-function emitOsc9(message: string) {
-  if (!process.stdout.isTTY) return;
-  const clean = message.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 180);
-  if (!clean) return;
-  try {
-    const seq = process.env.TMUX
-      ? `\x1bPtmux;\x1b\x1b]9;${clean}\x07\x1b\\`
-      : `\x1b]9;${clean}\x07`;
-    process.stdout.write(seq);
-  } catch {}
-}
-
 type BiomeWatchConfig = {
   serverUrl: string;
   token: string;
   teamId: string;
-  desktopNotifications: boolean;
 };
 
 function readBiomeWatchConfig(): BiomeWatchConfig | null {
@@ -107,21 +94,11 @@ function readBiomeWatchConfig(): BiomeWatchConfig | null {
       const m = topSection.match(new RegExp(`^\\s*${key}\\s*=\\s*"([^"]+)"`, "m"));
       return m?.[1]?.trim() ?? "";
     };
-    const boolMatch = topSection.match(/^\s*desktop_notifications\s*=\s*(true|false)/m);
-    const envNotify = (process.env.BIOME_DESKTOP_NOTIFICATIONS ?? "").trim().toLowerCase();
-    const desktopNotifications =
-      envNotify === "0" || envNotify === "false"
-        ? false
-        : envNotify === "1" || envNotify === "true"
-          ? true
-          : boolMatch
-            ? boolMatch[1] === "true"
-            : true;
     const serverUrl = (process.env.BIOME_SERVER_URL || strVal("server_url")).replace(/\/+$/, "");
     const token = process.env.BIOME_TOKEN || strVal("token");
     const teamId = strVal("default_team_id");
     if (!serverUrl || !token || !teamId) return null;
-    return { serverUrl, token, teamId, desktopNotifications };
+    return { serverUrl, token, teamId };
   } catch {
     return null;
   }
@@ -163,12 +140,11 @@ function formatWorkerEventNotice(ev: any): BiomeNotice | null {
   };
 }
 
-function showNotice(ctx: any, notice: BiomeNotice | null, alsoOsc9 = false) {
+function showNotice(ctx: any, notice: BiomeNotice | null) {
   if (!notice) return;
   try {
     if (!notice.silent && typeof notice.text === "string" && notice.text.length > 0) {
       ctx?.ui?.notify?.(notice.text, notice.level ?? "info");
-      if (alsoOsc9) emitOsc9(notice.text);
     }
     if (typeof notice.status === "string" && notice.status.length > 0) {
       const color =
@@ -227,7 +203,7 @@ export default function biomeExtension(pi: any) {
           if (seenWorkerEvents.size > 500) seenWorkerEvents.clear();
           const notice = formatWorkerEventNotice(ev);
           if (notice && latestCtx) {
-            showNotice(latestCtx, notice, cfg.desktopNotifications);
+            showNotice(latestCtx, notice);
           }
         }
       } catch {}

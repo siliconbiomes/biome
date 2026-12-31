@@ -269,8 +269,6 @@ pub struct SetupOptions {
     pub plugins: Vec<String>,
     pub preferred_harness: Option<String>,
     #[serde(default)] pub worker_model: Option<String>,
-    #[serde(default)] pub notify_channel: Option<String>,
-    #[serde(default)] pub notify_url: Option<String>,
     pub plugin_root_override: Option<PathBuf>,
     pub config_path_override: Option<PathBuf>,
     pub home_override: Option<PathBuf>,
@@ -301,8 +299,6 @@ pub struct SetupResult {
     #[serde(default)] pub model_provider_configured: Option<String>,
     #[serde(default)] pub connected_github_repo: Option<String>,
     #[serde(default)] pub slack_manifest_url: Option<String>,
-    #[serde(default)] pub notify_configured: Option<String>,
-    #[serde(default)] pub notify_subscribe_url: Option<String>,
     pub config_saved_to: PathBuf,
 }
 
@@ -354,7 +350,6 @@ pub enum WizardStep {
     ModelRoles,
     Providers,
     ProviderConnect,
-    Notifications,
     AgentPlugins,
     Confirm,
 }
@@ -435,10 +430,6 @@ pub struct WizardApp {
     pub slack_signing_secret_input: String,
     pub connect_field: usize,
     pub skipped_provider_connect_step: bool,
-    pub notify_cursor: usize,
-    pub notify_editing_url: bool,
-    pub notify_channel: Option<String>,
-    pub notify_url_input: String,
     pub agents: Vec<DetectedAgent>,
     pub agent_cursor: usize,
     pub preferred_harness: Option<String>,
@@ -498,8 +489,7 @@ impl WizardApp {
             install_slack_provider: false, skipped_providers_step: false, provider_cursor: 0,
             github_repo_input: detected_repo, quick_github_repos, quick_github_cursor: 0, quick_github_editing,
             slack_signing_secret_input: String::new(), connect_field: 0,
-            skipped_provider_connect_step: false, notify_cursor: 0, notify_editing_url: false,
-            notify_channel: None, notify_url_input: String::new(), agents, agent_cursor: 0, preferred_harness,
+            skipped_provider_connect_step: false, agents, agent_cursor: 0, preferred_harness,
             worker_model_input: String::new(),
             status_message: None, error_message: None, result: None, cancelled: false,
         }
@@ -619,8 +609,6 @@ impl WizardApp {
         self.install_github_provider = false;
         self.install_gitlab_provider = false;
         self.install_slack_provider = false;
-        self.notify_channel = None;
-        self.notify_url_input.clear();
         if self.skipped_ai_models_step {
             return;
         }
@@ -1122,13 +1110,6 @@ impl InlineRenderer {
         if let Some(ref dir) = res.local_data_dir { facts.push(format!("Data dir:  {}", dir.display())); }
         if let Some(ref mp) = res.model_provider_configured { facts.push(format!("AI Models: {}", mp)); }
         if let Some(ref repo) = res.connected_github_repo { facts.push(format!("GitHub:    {}", repo)); }
-        if let Some(ref n) = res.notify_configured {
-            let line = match &res.notify_subscribe_url {
-                Some(url) => format!("{} -> {}", n, url),
-                None => n.clone(),
-            };
-            facts.push(format!("Notify:    {}", line));
-        }
         if res.local_router_running {
             if let Some(ref rurl) = res.local_router_url {
                 facts.push(format!("Router:    biome-router-gemma4-e2b at {} (zero-token local)", rurl));
@@ -1139,9 +1120,6 @@ impl InlineRenderer {
 
         for fact in facts {
             write_styled_line(&mut out, &[span("│  ", PromptTone::Dim), span("✓ ", PromptTone::GreenBold), span(fact, PromptTone::Default)])?;
-        }
-        if let Some(ref url) = res.notify_subscribe_url {
-            write_styled_line(&mut out, &[span("│  ", PromptTone::Dim), span("Phone App: ", PromptTone::Cyan), span(format!("Open {} or subscribe in the free ntfy app", url), PromptTone::Dim)])?;
         }
         if let Some(ref url) = res.slack_manifest_url {
             write_styled_line(&mut out, &[span("│  ", PromptTone::Dim), span("Slack App: ", PromptTone::Cyan), span(url.clone(), PromptTone::Dim)])?;
@@ -1170,7 +1148,7 @@ impl InlineRenderer {
             let joined = plugin_names.join(", ");
             if res.local_mode {
                 format!(
-                    "Ready! Reload plugins in {}, then ask your agent to connect data providers such as GitHub / Slack / Linear or check Biome status. (`bio setup --custom` to tweak models/alerts.)",
+                    "Ready! Reload plugins in {}, then ask your agent to connect data providers such as GitHub / Slack / Linear or check Biome status. (`bio setup --custom` to tweak models/providers.)",
                     joined
                 )
             } else {
@@ -1182,8 +1160,7 @@ impl InlineRenderer {
         } else if res.local_mode {
             "Local Biome is running. Install a plugin with `bio plugin install <harness>` or run `bio setup --custom`.".to_string()
         } else {
-            let notify_cmd = if res.notify_configured.is_some() { "`bio notify test`" } else { "`bio notify phone`" };
-            format!("Ready. Try {}, `bio team settings`, or `bio team invite` to add teammates.", notify_cmd)
+            "Ready. Try `bio team settings` or `bio team invite` to add teammates.".to_string()
         };
         write_styled_line(&mut out, &[span("└  ", PromptTone::Dim), span(next_hint, PromptTone::GreenBold)])?;
         write!(out, "\r\n")?;
@@ -1220,7 +1197,6 @@ fn render_prompt_lines(app: &WizardApp) -> Vec<PromptLine> {
         WizardStep::ModelRoles => render_model_roles_lines(app),
         WizardStep::Providers => render_providers_lines(app),
         WizardStep::ProviderConnect => render_provider_connect_lines(app),
-        WizardStep::Notifications => render_notifications_lines(app),
         WizardStep::AgentPlugins | WizardStep::Confirm => render_agents_lines(app),
     };
     lines.push(PromptLine::rail_blank());
@@ -1259,9 +1235,7 @@ fn render_prompt_lines(app: &WizardApp) -> Vec<PromptLine> {
             },
             WizardStep::ModelRoles => "↑/↓ role · ←/→ switch model · Enter continue · Esc back",
             WizardStep::Providers => "↑/↓ move · Space toggle · Enter continue · Esc back",
-            WizardStep::ProviderConnect => "Tab switch field · Type/paste (blank skips) · Enter continue · Esc back",
-            WizardStep::Notifications if app.notify_editing_url => "Paste or type https:// webhook URL · Enter finish · Esc back",
-            WizardStep::Notifications => "↑/↓ choose · Enter select & finish · Esc back",
+            WizardStep::ProviderConnect => "Tab switch field · Type/paste (blank skips) · Enter finish · Esc back",
             WizardStep::AgentPlugins | WizardStep::Confirm => {
                 "↑/↓ move · Space toggle · p set preferred · Enter finish · Esc back"
             }
@@ -1285,8 +1259,8 @@ fn render_mode_lines(app: &WizardApp) -> Vec<PromptLine> {
         ),
         (
             SetupMode::LocalCustom,
-            "3. Custom setup (models, providers, notifications)",
-            "Pick specific AI models, connect GitHub/Slack providers, or set up phone alerts.",
+            "3. Custom setup (models & providers)",
+            "Pick specific AI models or connect GitHub/GitLab/Slack providers.",
         ),
     ];
     let mut lines = vec![step_heading("How would you like to set up Biome?")];
@@ -1601,49 +1575,6 @@ fn render_model_roles_lines(app: &WizardApp) -> Vec<PromptLine> {
     lines
 }
 
-const NOTIFY_SETUP_CHOICES: &[(&str, &str)] = &[
-    ("ntfy", "Phone push (ntfy.sh — free, zero account)"),
-    ("slack", "Slack webhook"),
-    ("discord", "Discord webhook"),
-    ("webhook", "Custom webhook URL"),
-    ("skip", "Skip for now (configure later with `bio notify`)"),
-];
-
-fn render_notifications_lines(app: &WizardApp) -> Vec<PromptLine> {
-    let mut lines = vec![
-        step_heading("Notifications"),
-        PromptLine::rail_text("Get alerted when background workers finish, fail, or a trigger fires:", PromptTone::Dim),
-        PromptLine::rail_blank(),
-    ];
-    if app.notify_editing_url {
-        let label = match app.notify_channel.as_deref() {
-            Some("slack") => "Slack Webhook URL: ",
-            Some("discord") => "Discord Webhook URL: ",
-            _ => "Webhook URL: ",
-        };
-        let placeholder = match app.notify_channel.as_deref() {
-            Some("slack") => "  (e.g. https://hooks.slack.com/services/...)",
-            Some("discord") => "  (e.g. https://discord.com/api/webhooks/...)",
-            _ => "  (https://...)",
-        };
-        lines.push(PromptLine::rail(vec![
-            span(label, PromptTone::YellowBold),
-            span(format!("{}_", mask_secret(&app.notify_url_input)), PromptTone::Default),
-            span(if app.notify_url_input.is_empty() { placeholder } else { "" }, PromptTone::Dim),
-        ]));
-        return lines;
-    }
-    for (idx, (_, label)) in NOTIFY_SETUP_CHOICES.iter().enumerate() {
-        let focused = app.notify_cursor == idx;
-        lines.push(PromptLine::rail(vec![
-            span(if focused { "▸ " } else { "  " }, if focused { PromptTone::CyanBold } else { PromptTone::Dim }),
-            span(if focused { "● " } else { "○ " }, if focused { PromptTone::CyanBold } else { PromptTone::Dim }),
-            span(*label, if focused { PromptTone::YellowBold } else { PromptTone::Default }),
-        ]));
-    }
-    lines
-}
-
 fn checkbox_line(checked: bool, focused: bool, label: &str) -> PromptLine {
     let tone = if focused { PromptTone::YellowBold } else if checked { PromptTone::Green } else { PromptTone::Default };
     PromptLine::rail(vec![span(format!("{} {}", if checked { "[x]" } else { "[ ]" }, label), tone)])
@@ -1948,21 +1879,6 @@ pub async fn execute_non_interactive_setup(opts: SetupOptions) -> Result<SetupRe
         .map(str::to_string)
         .or_else(|| existing_cfg.worker_model.clone());
 
-    let mut notify_configured = None;
-    let mut notify_subscribe_url = None;
-    if let (Some(ch), Some(url)) = (trimmed_non_empty(opts.notify_channel.as_deref()), trimmed_non_empty(opts.notify_url.as_deref())) {
-        let dest = match ch {
-            "ntfy" => "phone",
-            "slack" => "slack",
-            "discord" => "discord",
-            _ => "webhook",
-        };
-        let expose = ch == "ntfy";
-        let res = crate::notify::configure_notify_channel(&api, team.id, ch, dest, url, expose).await?;
-        notify_configured = Some(format!("{} ({})", dest, ch));
-        notify_subscribe_url = res.get("subscribe_url").and_then(Value::as_str).map(str::to_string);
-    }
-
     let mut updated_cfg = existing_cfg;
     if !connected_teams.contains(&team.id) { connected_teams.push(team.id); }
     updated_cfg.preferred_harness = preferred_harness.clone();
@@ -2019,7 +1935,7 @@ pub async fn execute_non_interactive_setup(opts: SetupOptions) -> Result<SetupRe
         daemon_pid, daemon_running,
         user_email, team, team_created, team_role, connected_teams, preferred_harness, worker_model,
         installed_providers, installed_plugins, model_provider_configured,
-        connected_github_repo, slack_manifest_url, notify_configured, notify_subscribe_url, config_saved_to: cfg_path,
+        connected_github_repo, slack_manifest_url, config_saved_to: cfg_path,
     })
 }
 
@@ -2121,7 +2037,7 @@ fn step_after_team(app: &WizardApp) -> WizardStep {
     } else if !app.skipped_providers_step {
         WizardStep::Providers
     } else {
-        WizardStep::Notifications
+        WizardStep::AgentPlugins
     }
 }
 
@@ -2555,9 +2471,6 @@ fn apply_paste_event(app: &mut WizardApp, text: &str) {
         WizardStep::AiModels if app.editing_model_provider.is_some() => app.model_provider_key_input.push_str(text),
         WizardStep::ProviderConnect => {
             if let Some(buf) = active_connect_buf(app) { buf.push_str(text); }
-        }
-        WizardStep::Notifications if app.notify_editing_url => {
-            app.notify_url_input.push_str(text);
         }
         WizardStep::AgentPlugins if app.agent_cursor == app.agents.len() => {
             app.worker_model_input.push_str(text);
@@ -3085,7 +2998,13 @@ async fn run_tui_loop(
                                 }
                                 Ok(labels) if labels.is_empty() => {
                                     renderer.commit("Model Providers", "Keeping team's current settings")?;
-                                    app.step = if app.skipped_providers_step { WizardStep::Notifications } else { WizardStep::Providers };
+                                    if app.skipped_providers_step {
+                                        if finish_tui_setup(renderer, app, opts, cfg_path).await? {
+                                            return Ok(());
+                                        }
+                                    } else {
+                                        app.step = WizardStep::Providers;
+                                    }
                                 }
                                 Ok(labels) => {
                                     renderer.commit("Model Providers", &labels.join(", "))?;
@@ -3123,7 +3042,13 @@ async fn run_tui_loop(
                                     })
                                     .collect();
                                 renderer.commit("Models", &parts.join(" · "))?;
-                                app.step = if app.skipped_providers_step { WizardStep::Notifications } else { WizardStep::Providers };
+                                if app.skipped_providers_step {
+                                    if finish_tui_setup(renderer, app, opts, cfg_path).await? {
+                                        return Ok(());
+                                    }
+                                } else {
+                                    app.step = WizardStep::Providers;
+                                }
                             }
                             _ => {}
                         }
@@ -3154,7 +3079,9 @@ async fn run_tui_loop(
                                 app.step = WizardStep::ProviderConnect;
                             } else {
                                 app.skipped_provider_connect_step = true;
-                                app.step = WizardStep::Notifications;
+                                if finish_tui_setup(renderer, app, opts, cfg_path).await? {
+                                    return Ok(());
+                                }
                             }
                         }
                         _ => {}
@@ -3168,88 +3095,13 @@ async fn run_tui_loop(
                             if !app.github_repo_input.trim().is_empty() { parts.push(format!("GitHub: {}", app.github_repo_input.trim())); }
                             if !app.slack_signing_secret_input.trim().is_empty() { parts.push("Slack secret saved".to_string()); }
                             renderer.commit("Connect Providers", &if parts.is_empty() { "Skipped (configure later)".to_string() } else { parts.join(" · ") })?;
-                            app.step = WizardStep::Notifications;
+                            if finish_tui_setup(renderer, app, opts, cfg_path).await? {
+                                return Ok(());
+                            }
                         }
                         code => {
                             if let Some(buf) = active_connect_buf(app) { edit_text_key(buf, code, plain); }
                         }
-                    },
-
-                    WizardStep::Notifications if app.notify_editing_url => match key.code {
-                        KeyCode::Esc => {
-                            app.notify_editing_url = false;
-                            app.notify_channel = None;
-                            app.notify_url_input.clear();
-                        }
-                        KeyCode::Enter => {
-                            let raw = app.notify_url_input.trim().to_string();
-                            if raw.is_empty() {
-                                app.notify_editing_url = false;
-                                app.notify_channel = None;
-                            } else {
-                                match crate::notify::validate_notify_url(&raw, !app.is_remote_server()) {
-                                    Ok(valid_url) => {
-                                        app.notify_url_input = valid_url;
-                                        let label = match app.notify_channel.as_deref() {
-                                            Some("slack") => "Slack webhook",
-                                            Some("discord") => "Discord webhook",
-                                            _ => "Custom webhook",
-                                        };
-                                        renderer.commit("Notifications", label)?;
-                                        if finish_tui_setup(renderer, app, opts, cfg_path).await? {
-                                            return Ok(());
-                                        }
-                                    }
-                                    Err(e) => {
-                                        app.error_message = Some(format!("{:#}", e));
-                                    }
-                                }
-                            }
-                        }
-                        code => { edit_text_key(&mut app.notify_url_input, code, plain); }
-                    },
-
-                    WizardStep::Notifications => match key.code {
-                        KeyCode::Esc => {
-                            app.step = if !app.skipped_provider_connect_step && !app.skipped_providers_step {
-                                WizardStep::ProviderConnect
-                            } else if !app.skipped_providers_step {
-                                WizardStep::Providers
-                            } else {
-                                prev_step_before_providers(app)
-                            };
-                        }
-                        KeyCode::Up | KeyCode::Char('k') => app.notify_cursor = wrap_cursor(app.notify_cursor, NOTIFY_SETUP_CHOICES.len(), false),
-                        KeyCode::Down | KeyCode::Char('j') => app.notify_cursor = wrap_cursor(app.notify_cursor, NOTIFY_SETUP_CHOICES.len(), true),
-                        KeyCode::Enter => {
-                            let choice = NOTIFY_SETUP_CHOICES[app.notify_cursor.min(NOTIFY_SETUP_CHOICES.len() - 1)].0;
-                            match choice {
-                                "ntfy" => {
-                                    let topic = crate::notify::generate_ntfy_topic();
-                                    let url = format!("https://ntfy.sh/{}", topic);
-                                    app.notify_channel = Some("ntfy".to_string());
-                                    app.notify_url_input = url.clone();
-                                    renderer.commit("Notifications", &format!("Phone push ({})", url))?;
-                                    if finish_tui_setup(renderer, app, opts, cfg_path).await? {
-                                        return Ok(());
-                                    }
-                                }
-                                "slack" | "discord" | "webhook" => {
-                                    app.notify_channel = Some(choice.to_string());
-                                    app.notify_url_input.clear();
-                                    app.notify_editing_url = true;
-                                }
-                                _ => {
-                                    app.notify_channel = None;
-                                    app.notify_url_input.clear();
-                                    renderer.commit("Notifications", "Skipped (configure later with `bio notify`)")?;
-                                    if finish_tui_setup(renderer, app, opts, cfg_path).await? {
-                                        return Ok(());
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
                     },
 
                     WizardStep::AgentPlugins | WizardStep::Confirm => match key.code {
@@ -3357,8 +3209,6 @@ async fn finish_tui_setup(
         plugins: if chosen_plugins.is_empty() { vec!["none".to_string()] } else { chosen_plugins },
         preferred_harness: app.preferred_harness.clone(),
         worker_model: selected_worker_model.or_else(|| trimmed_non_empty(Some(&app.worker_model_input)).map(str::to_string)),
-        notify_channel: app.notify_channel.clone(),
-        notify_url: trimmed_non_empty(Some(&app.notify_url_input)).map(str::to_string),
         plugin_root_override: opts.plugin_root_override.clone(),
         config_path_override: Some(cfg_path.to_path_buf()),
         home_override: opts.home_override.clone(),

@@ -15,10 +15,6 @@ use biome_cli::local::{
     maybe_autostart_local_server, read_local_login_secret, run_local_server_foreground,
     stop_local_server, DEFAULT_LOCAL_PORT,
 };
-use biome_cli::notify::{
-    configure_notify_channel, disable_notify, generate_ntfy_topic, get_notify_status,
-    send_test_notification, validate_notify_url, validate_ntfy_topic,
-};
 use biome_cli::plugin::{auto_download_message_attachments, install_plugin, is_loopback_server, local_hostname, run_plugin_hook};
 use biome_cli::router::{
     pull_router_model, router_status, start_local_router, stop_local_router, DEFAULT_ROUTER_PORT,
@@ -122,7 +118,6 @@ enum Commands {
     Reindex {
         #[arg(long)] team: Option<Uuid>,
     },
-    Notify { #[command(subcommand)] action: NotifyCommands },
     Router { #[command(subcommand)] action: RouterCommands },
     Skills { #[command(subcommand)] action: SkillsCommands },
 }
@@ -186,42 +181,6 @@ enum SkillsCommands {
 }
 
 #[derive(Subcommand)]
-enum NotifyCommands {
-    Phone {
-        #[arg(long)] team: Option<Uuid>,
-        #[arg(long, default_value = "phone")] name: String,
-        #[arg(long)] topic: Option<String>,
-        #[arg(long, default_value = "https://ntfy.sh")] server_url: String,
-        #[arg(long, default_value_t = false)] no_test: bool,
-    },
-    Slack {
-        webhook_url: String,
-        #[arg(long)] team: Option<Uuid>,
-        #[arg(long, default_value = "slack")] name: String,
-        #[arg(long, default_value_t = false)] no_test: bool,
-    },
-    Discord {
-        webhook_url: String,
-        #[arg(long)] team: Option<Uuid>,
-        #[arg(long, default_value = "discord")] name: String,
-        #[arg(long, default_value_t = false)] no_test: bool,
-    },
-    Webhook {
-        url: String,
-        #[arg(long)] team: Option<Uuid>,
-        #[arg(long, default_value = "webhook")] name: String,
-        #[arg(long, default_value_t = false)] no_test: bool,
-    },
-    #[command(alias = "list")]
-    Status { #[arg(long)] team: Option<Uuid> },
-    Test { #[arg(long)] team: Option<Uuid> },
-    Off {
-        name: Option<String>,
-        #[arg(long)] team: Option<Uuid>,
-    },
-}
-
-#[derive(Subcommand)]
 enum ConfigCommands {
     Show,
     Set {
@@ -231,7 +190,6 @@ enum ConfigCommands {
         #[arg(long)] preferred_harness: Option<String>,
         #[arg(long)] worker_model: Option<String>,
         #[arg(long)] worker_permissions: Option<String>,
-        #[arg(long)] desktop_notifications: Option<bool>,
     },
 }
 
@@ -531,7 +489,6 @@ fn print_config_json(cfg: &CliConfig) -> Result<()> {
         "preferred_harness": cfg.preferred_harness,
         "worker_model": cfg.worker_model,
         "worker_permissions": cfg.worker_permissions.as_deref().unwrap_or("auto"),
-        "desktop_notifications": cfg.effective_desktop_notifications(),
         "worker_skill_sources": cfg.worker_skill_sources,
         "auto_download_attachments": cfg.effective_auto_download_attachments(),
         "inbox_dir": cfg.effective_inbox_dir(),
@@ -1412,7 +1369,6 @@ async fn main() -> Result<()> {
                 auto_join_domain, install_github_provider: !no_github_provider,
                 install_gitlab_provider: gitlab_provider, install_slack_provider: slack_provider,
                 github_repo, slack_signing_secret, plugins: plugin, preferred_harness, worker_model,
-                notify_channel: None, notify_url: None,
                 plugin_root_override: plugin_root, config_path_override: config_path,
                 home_override: home_dir, start_daemon, with_router, non_interactive,
             }).await?;
@@ -1421,7 +1377,7 @@ async fn main() -> Result<()> {
 
         Commands::Config { action } => match action.unwrap_or(ConfigCommands::Show) {
             ConfigCommands::Show => print_config_json(&cfg)?,
-            ConfigCommands::Set { auto_download_attachments, inbox_dir, max_auto_download_mb, preferred_harness, worker_model, worker_permissions, desktop_notifications } => {
+            ConfigCommands::Set { auto_download_attachments, inbox_dir, max_auto_download_mb, preferred_harness, worker_model, worker_permissions } => {
                 if let Some(v) = auto_download_attachments { cfg.auto_download_attachments = Some(v); }
                 if let Some(dir) = inbox_dir { cfg.inbox_dir = Some(dir); }
                 if let Some(mb) = max_auto_download_mb {
@@ -1443,9 +1399,6 @@ async fn main() -> Result<()> {
                     }
                     cfg.worker_permissions = Some(norm);
                 }
-                if let Some(v) = desktop_notifications {
-                    cfg.desktop_notifications = Some(v);
-                }
                 cfg.save()?;
                 print_config_json(&cfg)?;
             }
@@ -1456,11 +1409,6 @@ async fn main() -> Result<()> {
             let tid = resolve_team(&mut cfg, team, &api).await?;
             let mut seen: HashSet<String> = HashSet::new();
             let mut cursor: Option<String> = None;
-            let mut initialized_stream = false;
-            let emit_tty_notify = !once
-                && !json_mode
-                && cfg.effective_desktop_notifications()
-                && std::io::stdout().is_terminal();
             if !once && !json_mode {
                 if !write_stdout_line(&format!("\x1b[1;36m● Biome Shared Live Context\x1b[0m  \x1b[2m· {} · team {}\x1b[0m", server, &tid.to_string()[..8]))? {
                     return Ok(());
@@ -1489,14 +1437,10 @@ async fn main() -> Result<()> {
                                         pipe_closed = true;
                                         break;
                                     }
-                                    if initialized_stream && emit_tty_notify {
-                                        maybe_emit_stream_osc9(item);
-                                    }
                                 }
                                 let _ = std::io::stdout().flush();
                                 if pipe_closed { break; }
                             }
-                            initialized_stream = true;
                         }
                     }
                     Ok(r) if once => { check_resp(r).await?; }
@@ -1536,82 +1480,6 @@ async fn main() -> Result<()> {
             let tid = resolve_team(&mut cfg, team, &api).await?;
             api.print_post(&format!("/api/v1/teams/{}/reindex", tid), &json!({})).await?;
         }
-
-        Commands::Notify { action } => match action {
-            NotifyCommands::Phone { team, name, topic, server_url, no_test } => {
-                let api = make_api(&cfg, &http, &server, cli.token)?;
-                let tid = resolve_team(&mut cfg, team, &api).await?;
-                let base = validate_notify_url(&server_url, is_loopback_server(&api.server))?;
-                let topic_name = match topic {
-                    Some(t) => validate_ntfy_topic(&t)?,
-                    None => generate_ntfy_topic(),
-                };
-                let full_url = format!("{}/{}", base.trim_end_matches('/'), topic_name);
-                let mut res = configure_notify_channel(&api, tid, "ntfy", &name, &full_url, true).await?;
-                if !no_test {
-                    let test_sent = send_test_notification(&api, tid).await.is_ok();
-                    if let Some(obj) = res.as_object_mut() {
-                        obj.insert("test_sent".to_string(), Value::Bool(test_sent));
-                    }
-                }
-                print_json(&res)?;
-            }
-            NotifyCommands::Slack { webhook_url, team, name, no_test } => {
-                let api = make_api(&cfg, &http, &server, cli.token)?;
-                let tid = resolve_team(&mut cfg, team, &api).await?;
-                let valid = validate_notify_url(&webhook_url, is_loopback_server(&api.server))?;
-                let mut res = configure_notify_channel(&api, tid, "slack", &name, &valid, false).await?;
-                if !no_test {
-                    let test_sent = send_test_notification(&api, tid).await.is_ok();
-                    if let Some(obj) = res.as_object_mut() {
-                        obj.insert("test_sent".to_string(), Value::Bool(test_sent));
-                    }
-                }
-                print_json(&res)?;
-            }
-            NotifyCommands::Discord { webhook_url, team, name, no_test } => {
-                let api = make_api(&cfg, &http, &server, cli.token)?;
-                let tid = resolve_team(&mut cfg, team, &api).await?;
-                let valid = validate_notify_url(&webhook_url, is_loopback_server(&api.server))?;
-                let mut res = configure_notify_channel(&api, tid, "discord", &name, &valid, false).await?;
-                if !no_test {
-                    let test_sent = send_test_notification(&api, tid).await.is_ok();
-                    if let Some(obj) = res.as_object_mut() {
-                        obj.insert("test_sent".to_string(), Value::Bool(test_sent));
-                    }
-                }
-                print_json(&res)?;
-            }
-            NotifyCommands::Webhook { url, team, name, no_test } => {
-                let api = make_api(&cfg, &http, &server, cli.token)?;
-                let tid = resolve_team(&mut cfg, team, &api).await?;
-                let valid = validate_notify_url(&url, is_loopback_server(&api.server))?;
-                let mut res = configure_notify_channel(&api, tid, "webhook", &name, &valid, false).await?;
-                if !no_test {
-                    let test_sent = send_test_notification(&api, tid).await.is_ok();
-                    if let Some(obj) = res.as_object_mut() {
-                        obj.insert("test_sent".to_string(), Value::Bool(test_sent));
-                    }
-                }
-                print_json(&res)?;
-            }
-            NotifyCommands::Status { team } => {
-                let api = make_api(&cfg, &http, &server, cli.token)?;
-                let tid = resolve_team(&mut cfg, team, &api).await?;
-                print_json(&get_notify_status(&api, tid).await?)?;
-            }
-            NotifyCommands::Test { team } => {
-                let api = make_api(&cfg, &http, &server, cli.token)?;
-                let tid = resolve_team(&mut cfg, team, &api).await?;
-                let note = send_test_notification(&api, tid).await?;
-                print_json(&json!({ "sent": true, "note_id": note.get("id") }))?;
-            }
-            NotifyCommands::Off { name, team } => {
-                let api = make_api(&cfg, &http, &server, cli.token)?;
-                let tid = resolve_team(&mut cfg, team, &api).await?;
-                print_json(&disable_notify(&api, tid, name.as_deref()).await?)?;
-            }
-        },
 
         Commands::Skills { action } => match action {
             SkillsCommands::Add { source, ref_name, subdir, name, no_sync, data_dir, shared, team } => {
@@ -1955,51 +1823,6 @@ fn print_stream_item(item: &Value) -> Result<bool> {
         format!("\x1b[2m{}\x1b[0m  {}{}\x1b[0m  \x1b[1m{}\x1b[0m  ·  {} — {}", hhmmss, color, badge, actor, title, summary)
     };
     write_stdout_line(&line)
-}
-
-fn maybe_emit_stream_osc9(item: &Value) {
-    let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
-    if kind != "route" {
-        return;
-    }
-    let raw_title = item.get("title").and_then(Value::as_str).unwrap_or("");
-    let raw_summary = item.get("summary").and_then(Value::as_str).unwrap_or("");
-    let is_outcome = raw_title.starts_with("Worker completed:")
-        || raw_title.starts_with("Worker failed:")
-        || raw_title.starts_with("Session completed:")
-        || raw_title.starts_with("Session failed:");
-    let is_spawn = raw_summary.starts_with("Started local ");
-    if !is_outcome && !is_spawn {
-        return;
-    }
-    let title = strip_ansi_and_controls(raw_title);
-    let msg = if is_spawn {
-        format!("Biome worker started: {}", title.trim())
-    } else {
-        let summary_body = raw_summary.split_once("): ").map(|(_, r)| r).unwrap_or(raw_summary);
-        let summary = strip_ansi_and_controls(summary_body);
-        if summary.trim().is_empty() {
-            format!("Biome: {}", title.trim())
-        } else {
-            format!("Biome: {} — {}", title.trim(), summary.trim())
-        }
-    };
-    let clean: String = msg
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(180)
-        .collect();
-    if clean.is_empty() {
-        return;
-    }
-    let seq = if std::env::var("TMUX").ok().is_some_and(|v| !v.trim().is_empty()) {
-        format!("\x1bPtmux;\x1b\x1b]9;{}\x07\x1b\\", clean)
-    } else {
-        format!("\x1b]9;{}\x07", clean)
-    };
-    let mut out = std::io::stdout().lock();
-    let _ = out.write_all(seq.as_bytes());
-    let _ = out.flush();
 }
 
 async fn upload_message_attachments(api: &Api, team_id: Uuid, title: &str, files: &[PathBuf]) -> Result<Value> {

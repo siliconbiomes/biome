@@ -153,9 +153,9 @@ impl CoordinatorRuleSpec {
         }
         for action in &self.spec.actions {
             let at = action.action_type.trim();
-            if !matches!(at, "spawn_worker" | "create_worker" | "spawn_agent" | "notify") {
+            if !matches!(at, "spawn_worker" | "create_worker" | "spawn_agent") {
                 return Err(DslError::Validation(format!(
-                    "unsupported coordinator action type `{}` (expected `spawn_worker`, `create_worker`, `spawn_agent`, or `notify`)",
+                    "unsupported coordinator action type `{}` (expected `spawn_worker`, `create_worker`, or `spawn_agent`)",
                     action.action_type
                 )));
             }

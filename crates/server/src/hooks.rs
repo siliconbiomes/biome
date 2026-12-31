@@ -294,67 +294,6 @@ async fn execute_action(
     }
 }
 
-pub(crate) fn send_local_desktop_notification(state: &Arc<AppState>, title: &str, body: &str) {
-    if state.config.local_data_dir.is_none() {
-        return;
-    }
-    if std::env::var("BIOME_DISABLE_DESKTOP_NOTIFY").ok().as_deref() == Some("1") {
-        return;
-    }
-    let clean = |s: &str, max: usize| -> String {
-        s.chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .take(max)
-            .collect::<String>()
-            .trim()
-            .to_string()
-    };
-    let safe_title = clean(title, 120);
-    let safe_body = clean(body, 280);
-    if safe_title.is_empty() && safe_body.is_empty() {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        tokio::spawn(async move {
-            let script = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run";
-            if let Ok(mut child) = tokio::process::Command::new("osascript")
-                .args(["-e", script, "--", &safe_title, &safe_body])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .spawn()
-            {
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
-            }
-        });
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let has_gui = std::env::var("DISPLAY").ok().is_some_and(|v| !v.trim().is_empty())
-            || std::env::var("WAYLAND_DISPLAY").ok().is_some_and(|v| !v.trim().is_empty());
-        if has_gui {
-            tokio::spawn(async move {
-                if let Ok(mut child) = tokio::process::Command::new("notify-send")
-                    .args(["--app-name=Biome", "--", &safe_title, &safe_body])
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .kill_on_drop(true)
-                    .spawn()
-                {
-                    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
-                }
-            });
-        }
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (&safe_title, &safe_body);
-    }
-}
-
 pub async fn process_event_pipeline(
     state: &Arc<AppState>,
     envelope: &PubSubEventEnvelope,

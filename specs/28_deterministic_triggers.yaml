@@ -250,28 +250,6 @@ cases:
 
       - step: http
         method: POST
-        path: "http://127.0.0.1:17431/api/v1/teams/{{ vars.local_team_id }}/coordinator/rules"
-        headers:
-          Authorization: "Bearer {{ vars.local_token }}"
-        body:
-          yaml: |
-            apiVersion: biomes.dev/v1
-            kind: CoordinatorRule
-            metadata:
-              slug: local-worker-outcome-notify
-              name: Notify on worker completion or failure
-            spec:
-              on: ["coordinator"]
-              when: 'event.event_type in ["coordinator.session.completed", "coordinator.session.failed"]'
-              stopAfterMatch: true
-              actions:
-                - type: notify
-                  title: "Alert: {{ event.title }}"
-                  body: "{{ event.summary }}"
-        expect_status: 201
-
-      - step: http
-        method: POST
         path: "http://127.0.0.1:17431/api/v1/ingest/webhook/{{ vars.local_team_id }}/incident-io"
         body:
           event_type: "public_incident.incident_created_v2"
@@ -295,7 +273,6 @@ cases:
           - 'stdout contains "Started local claude-code session"'
           - 'stdout contains "model claude-sonnet-4-6"'
           - 'stdout contains "Worker completed: SEV-1 Triage: Checkout 500s"'
-          - 'stdout contains "Alert: Worker completed: SEV-1 Triage: Checkout 500s"'
 
       - step: http
         method: GET
@@ -304,7 +281,7 @@ cases:
           Authorization: "Bearer {{ vars.local_token }}"
         expect_status: 200
         assert:
-          - "len(body.dispatches) >= 2"
+          - "len(body.dispatches) >= 1"
 
       - step: http
         method: POST

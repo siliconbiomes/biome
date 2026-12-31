@@ -942,7 +942,6 @@ spec:
             app.install_slack_provider = true;
             WizardStep::ProviderConnect
         }
-        "notifications" => WizardStep::Notifications,
         "agents" => WizardStep::AgentPlugins,
         "confirm" => WizardStep::Confirm,
         other => bail!("unknown TUI step `{}`", other),
