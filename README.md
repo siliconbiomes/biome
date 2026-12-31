@@ -50,22 +50,13 @@ bio note write --title "ADR-19: Postgres Advisory Locks" --message "Replaced Red
 
 ---
 
-## Turn events into action and alerts.
+## Turn events into action.
 
-Ask your agent to add triggers that route events, spawn background workers in your preferred harness (`Antigravity`, `Claude Code`, `Codex`, `Pi`, `OpenCode`, or a custom CLI), and alert you via phone, Slack, Discord, or webhooks when a job finishes or needs attention.
+Ask your agent to add triggers that route events and spawn background workers in your preferred harness (`Antigravity`, `Claude Code`, `Codex`, `Pi`, `OpenCode`, or a custom CLI).
 
-![CI failure spawning a Biome background worker and sending a live ntfy.sh phone push](assets/ci-worker-demo.gif)
+![CI failure spawning a Biome background worker](assets/ci-worker-demo.gif)
 
-> `When CI fails on main, spawn a background worker to fix it and notify my phone when it finishes.`
-
-Connect notification channels in one command (endpoint URLs are stored encrypted):
-
-```sh
-bio notify phone                                              # private ntfy.sh phone push (no account needed)
-bio notify slack https://hooks.slack.com/services/...         # Slack incoming webhook
-bio notify discord https://discord.com/api/webhooks/...       # Discord webhook
-bio notify webhook https://ops.example.com/hook --name oncall # custom webhook
-```
+> `When CI fails on main, spawn a background worker to fix it and open a draft PR.`
 
 *(Want to inspect or customize trigger rules directly? See [`examples/coordinator/`](examples/coordinator).)*
 
@@ -109,7 +100,7 @@ bio message send --to <session-key> --attach ./schema.json --wake --message "Sch
 bio stream
 ```
 
-*(Run `bio setup --custom` anytime to pick specific models, connect GitHub/GitLab/Slack, or configure phone/Slack/Discord alerts.)*
+*(Run `bio setup --custom` anytime to pick specific models or connect GitHub/GitLab/Slack.)*
 
 ---
 
@@ -120,7 +111,7 @@ bio stream
 | **`CLAUDE.md` / rules files** | Static repo conventions checked into git | Live events, decisions, and mid-turn updates that change while agents are working |
 | **MCP memory servers** | Passive key-value or RAG lookup when an agent remembers to call a tool | Active mid-turn injection via native harness hooks, automatic `--supersedes`, and cross-session messaging |
 | **Single-harness orchestrators** | Spawning subagents inside one vendor's CLI | Connects heterogeneous sessions (`Claude Code`, `Codex`, `Antigravity`, `Pi`, `OpenCode`, custom YAML) in one shared context plane |
-| **CI bots / GitHub Actions** | Stateless one-off PR jobs | Local-first triggers (`CoordinatorRule` YAML) that spawn workers in your preferred harness and ping your phone via `ntfy.sh`, Slack, or Discord |
+| **CI bots / GitHub Actions** | Stateless one-off PR jobs | Local-first triggers (`CoordinatorRule` YAML) that route live events and spawn workers in your preferred harness |
 
 ---
 
@@ -128,7 +119,7 @@ bio stream
 
 | Path | Purpose |
 | --- | --- |
-| [`crates/cli`](crates/cli) | `bio` binary — onboarding wizard, local daemon, `bio stream`, search, notes, messaging, notifications, and plugins |
+| [`crates/cli`](crates/cli) | `bio` binary — onboarding wizard, local daemon, local router, `bio stream`, search, notes, messaging, and plugins |
 | [`crates/server`](crates/server) | Local & HTTP control plane (`biome-server`) — providers, polling, search, Scribe, Coordinator, and triggers |
 | [`crates/storage`](crates/storage) | Local persistent JSON/filesystem store and PostgreSQL + `pgvector` storage adapters |
 | [`crates/dsl`](crates/dsl) | Expression, template, and spec engine for providers, hooks, triggers, and harnesses |
