@@ -66,6 +66,7 @@ type JsonRes<T = Value> = Result<Json<T>, ApiError>;
 type CreatedJson<T = Value> = Result<(StatusCode, Json<T>), ApiError>;
 
 const SETUP_SCRIPT_TEMPLATE: &str = include_str!("../../../scripts/setup.sh");
+const EMBEDDED_UI_HTML: &str = include_str!("../assets/ui.html");
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     build_router_with_extension(state, Router::new())
@@ -94,6 +95,8 @@ pub fn build_router_with_extension(state: Arc<AppState>, extra_routes: Router<Ar
         .route("/api/v1/health", get(healthz))
         .route("/setup.sh", get(serve_setup_script))
         .route("/install.sh", get(serve_install_script))
+        .route("/ui", get(serve_ui))
+        .route("/ui/", get(serve_ui))
         .route("/downloads/{artifact}", get(serve_release_binary))
         .route("/auth/info", get(auth_info))
         .route("/auth/cli/start", post(cli_auth_start))
@@ -116,7 +119,7 @@ pub fn build_router_with_extension(state: Arc<AppState>, extra_routes: Router<Ar
         .route("/api/v1/teams/{team_id}/members", get(list_team_members).post(add_team_member))
         .route("/api/v1/teams/{team_id}/members/{user_id}", delete(remove_team_member))
         .route("/api/v1/teams/{team_id}/notes", post(create_note).get(list_notes))
-        .route("/api/v1/teams/{team_id}/notes/{note_id}", get(get_note))
+        .route("/api/v1/teams/{team_id}/notes/{note_id}", get(get_note).delete(delete_note))
         .route("/api/v1/teams/{team_id}/notes/{note_id}/keep", post(set_note_keep))
         .route(
             "/api/v1/teams/{team_id}/notes/{note_id}/attachments",
@@ -202,6 +205,20 @@ fn html_response(html: impl Into<String>) -> Response {
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'".parse().unwrap(),
     );
     (StatusCode::OK, headers, html.into()).into_response()
+}
+
+async fn serve_ui() -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, "text/html; charset=utf-8".parse().unwrap());
+    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    headers.insert("x-frame-options", "DENY".parse().unwrap());
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'".parse().unwrap(),
+    );
+    (StatusCode::OK, headers, EMBEDDED_UI_HTML).into_response()
 }
 
 fn google_oauth_ready(cfg: &ServerConfig) -> bool {
@@ -1286,6 +1303,19 @@ async fn get_note(
     let content = get_text_blob(&state, team_id, &note.content_blob_uri).await?;
     let attachments = state.metadata.list_attachments(team_id, note.id).await?;
     Ok(Json(NoteWithContent { note, content, attachments }))
+}
+
+async fn delete_note(
+    State(state): App, AuthUser(user): AuthUser, Path((team_id, note_id)): Path<(Uuid, Uuid)>,
+) -> JsonRes {
+    require_team_member(&state, team_id, user.id).await?;
+    let Some(blob_uris) = state.metadata.delete_note(team_id, note_id).await? else {
+        return Err(ApiError::not_found("note not found"));
+    };
+    for uri in blob_uris {
+        let _ = state.blobs.delete_team_object(team_id, &uri).await;
+    }
+    Ok(Json(json!({ "deleted": true, "note_id": note_id })))
 }
 
 async fn upload_attachment(

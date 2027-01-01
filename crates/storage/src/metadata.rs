@@ -49,6 +49,7 @@ pub trait MetadataStore: Send + Sync {
 
     async fn create_note(&self, note: Note) -> BiomeResult<Note>;
     async fn get_note(&self, team_id: Uuid, note_id: Uuid) -> BiomeResult<Option<Note>>;
+    async fn delete_note(&self, team_id: Uuid, note_id: Uuid) -> BiomeResult<Option<Vec<String>>>;
     async fn list_notes(&self, team_id: Uuid, tag: Option<&str>, include_superseded: bool, limit: i64) -> BiomeResult<Vec<Note>>;
     async fn mark_note_superseded(&self, team_id: Uuid, old_note_id: Uuid, new_note_id: Uuid, superseded_at: DateTime<Utc>) -> BiomeResult<()>;
     async fn create_attachment(&self, att: NoteAttachment) -> BiomeResult<NoteAttachment>;
@@ -569,6 +570,46 @@ impl MetadataStore for PostgresMetadataStore {
 
     async fn get_note(&self, team_id: Uuid, note_id: Uuid) -> BiomeResult<Option<Note>> {
         Ok(pg_q!(&self.pool, fetch_optional, &format!("SELECT {NOTE_COLS} FROM notes WHERE team_id = $1 AND id = $2"), team_id, note_id).as_ref().map(row_to_note))
+    }
+
+    async fn delete_note(&self, team_id: Uuid, note_id: Uuid) -> BiomeResult<Option<Vec<String>>> {
+        let mut tx = self.pool.begin().await.map_err(pg_err)?;
+        let Some(existing) = sqlx::query("SELECT content_blob_uri FROM notes WHERE team_id = $1 AND id = $2 FOR UPDATE")
+            .bind(team_id).bind(note_id).fetch_optional(&mut *tx).await.map_err(pg_err)? else {
+            return Ok(None);
+        };
+        let mut uris = Vec::new();
+        let note_uri: String = existing.get("content_blob_uri");
+        if !note_uri.is_empty() {
+            uris.push(note_uri);
+        }
+        let att_rows = sqlx::query("SELECT id, blob_uri FROM note_attachments WHERE team_id = $1 AND note_id = $2")
+            .bind(team_id).bind(note_id).fetch_all(&mut *tx).await.map_err(pg_err)?;
+        let mut att_ids = Vec::with_capacity(att_rows.len());
+        for r in att_rows {
+            let aid: Uuid = r.get("id");
+            let uri: String = r.get("blob_uri");
+            att_ids.push(aid);
+            if !uri.is_empty() {
+                uris.push(uri);
+            }
+        }
+        sqlx::query("UPDATE notes SET superseded_by_note_id = NULL WHERE team_id = $1 AND superseded_by_note_id = $2")
+            .bind(team_id).bind(note_id).execute(&mut *tx).await.map_err(pg_err)?;
+        sqlx::query("UPDATE notes SET parent_note_id = NULL WHERE team_id = $1 AND parent_note_id = $2")
+            .bind(team_id).bind(note_id).execute(&mut *tx).await.map_err(pg_err)?;
+        sqlx::query("DELETE FROM biome_embeddings WHERE team_id = $1 AND item_kind = 'note' AND item_id = $2")
+            .bind(team_id).bind(note_id).execute(&mut *tx).await.map_err(pg_err)?;
+        if !att_ids.is_empty() {
+            sqlx::query("DELETE FROM biome_embeddings WHERE team_id = $1 AND item_kind = 'attachment' AND item_id = ANY($2)")
+                .bind(team_id).bind(&att_ids).execute(&mut *tx).await.map_err(pg_err)?;
+        }
+        sqlx::query("DELETE FROM note_attachments WHERE team_id = $1 AND note_id = $2")
+            .bind(team_id).bind(note_id).execute(&mut *tx).await.map_err(pg_err)?;
+        sqlx::query("DELETE FROM notes WHERE team_id = $1 AND id = $2")
+            .bind(team_id).bind(note_id).execute(&mut *tx).await.map_err(pg_err)?;
+        tx.commit().await.map_err(pg_err)?;
+        Ok(Some(uris))
     }
 
     async fn list_notes(&self, team_id: Uuid, tag: Option<&str>, include_superseded: bool, limit: i64) -> BiomeResult<Vec<Note>> {
@@ -1673,6 +1714,41 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn get_note(&self, team_id: Uuid, note_id: Uuid) -> BiomeResult<Option<Note>> {
         Ok(self.state.read().await.notes.get(&note_id).filter(|n| n.team_id == team_id).cloned())
+    }
+
+    async fn delete_note(&self, team_id: Uuid, note_id: Uuid) -> BiomeResult<Option<Vec<String>>> {
+        self.mutate_state(|st| {
+            let Some(existing) = st.notes.get(&note_id).filter(|n| n.team_id == team_id).cloned() else {
+                return Ok(None);
+            };
+            st.notes.remove(&note_id);
+            let mut uris = Vec::new();
+            if !existing.content_blob_uri.is_empty() {
+                uris.push(existing.content_blob_uri);
+            }
+            for other in st.notes.values_mut().filter(|n| n.team_id == team_id) {
+                if other.superseded_by_note_id == Some(note_id) {
+                    other.superseded_by_note_id = None;
+                }
+                if other.parent_note_id == Some(note_id) {
+                    other.parent_note_id = None;
+                }
+            }
+            let att_ids: Vec<Uuid> = st.attachments.values()
+                .filter(|a| a.team_id == team_id && a.note_id == note_id)
+                .map(|a| a.id)
+                .collect();
+            for aid in att_ids {
+                if let Some(att) = st.attachments.remove(&aid) {
+                    if !att.blob_uri.is_empty() {
+                        uris.push(att.blob_uri);
+                    }
+                }
+                st.embeddings.remove(&("attachment".to_string(), aid));
+            }
+            st.embeddings.remove(&("note".to_string(), note_id));
+            Ok(Some(uris))
+        }).await
     }
 
     async fn list_notes(&self, team_id: Uuid, tag: Option<&str>, include_superseded: bool, limit: i64) -> BiomeResult<Vec<Note>> {

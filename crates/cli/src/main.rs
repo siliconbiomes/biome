@@ -118,6 +118,10 @@ enum Commands {
     Reindex {
         #[arg(long)] team: Option<Uuid>,
     },
+    Ui {
+        #[arg(long)] team: Option<Uuid>,
+        #[arg(long, default_value_t = false)] no_open: bool,
+    },
     Router { #[command(subcommand)] action: RouterCommands },
     Skills { #[command(subcommand)] action: SkillsCommands },
 }
@@ -293,6 +297,12 @@ enum NoteCommands {
         #[arg(long, default_value_t = false)] include_superseded: bool,
     },
     Get { #[arg(long)] team: Option<Uuid>, #[arg(long)] note: Uuid },
+    #[command(alias = "rm")]
+    Delete {
+        note_arg: Option<Uuid>,
+        #[arg(long)] team: Option<Uuid>,
+        #[arg(long = "note")] note_flag: Option<Uuid>,
+    },
     Attach { #[arg(long)] team: Option<Uuid>, #[arg(long)] note: Uuid, #[arg(long)] file: PathBuf },
     Download { #[arg(long)] team: Option<Uuid>, #[arg(long)] note: Uuid, #[arg(long)] attachment: Uuid, #[arg(long, short = 'o')] output: PathBuf },
     Keep {
@@ -942,6 +952,12 @@ async fn main() -> Result<()> {
                     let tid = resolve_team(&mut cfg, team, &api).await?;
                     api.print_get(&format!("/api/v1/teams/{}/notes/{}", tid, note)).await?;
                 }
+                NoteCommands::Delete { note_arg, team, note_flag } => {
+                    let note_id = note_flag.or(note_arg)
+                        .ok_or_else(|| anyhow::anyhow!("provide a note ID: `bio note delete <note_id>`"))?;
+                    let tid = resolve_team(&mut cfg, team, &api).await?;
+                    api.print_delete(&format!("/api/v1/teams/{}/notes/{}", tid, note_id)).await?;
+                }
                 NoteCommands::Attach { team, note, file } => {
                     let tid = resolve_team(&mut cfg, team, &api).await?;
                     print_json(&upload_attachment_file(&api, tid, note, &file).await?)?;
@@ -1479,6 +1495,24 @@ async fn main() -> Result<()> {
             let api = make_api(&cfg, &http, &server, cli.token)?;
             let tid = resolve_team(&mut cfg, team, &api).await?;
             api.print_post(&format!("/api/v1/teams/{}/reindex", tid), &json!({})).await?;
+        }
+
+        Commands::Ui { team, no_open } => {
+            let api = make_api(&cfg, &http, &server, cli.token)?;
+            let tid = resolve_team(&mut cfg, team, &api).await?;
+            let clean_url = format!("{}/ui", api.server.trim_end_matches('/'));
+            let open_url = format!(
+                "{}#token={}&team={}",
+                clean_url,
+                biome_core::percent_encode_unreserved(&api.token),
+                tid
+            );
+            let opened = if no_open { false } else { try_open_browser(&open_url) };
+            print_json(&json!({
+                "url": clean_url,
+                "team_id": tid,
+                "opened": opened,
+            }))?;
         }
 
         Commands::Skills { action } => match action {

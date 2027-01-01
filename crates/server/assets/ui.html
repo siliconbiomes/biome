@@ -1,0 +1,964 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Biome — Context Plane Explorer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #090a0c;
+      --surface: #0e1014;
+      --elevated: #13161c;
+      --border: #1e222b;
+      --border-strong: #2b313e;
+      --text: #eef1f5;
+      --text-2: #98a1b0;
+      --muted: #667080;
+      --accent: #34d399;
+      --accent-dim: rgba(52, 211, 153, 0.12);
+      --accent-border: rgba(52, 211, 153, 0.32);
+      --blue: #93c5fd;
+      --blue-dim: rgba(147, 197, 253, 0.12);
+      --amber: #fde68a;
+      --amber-dim: rgba(253, 230, 138, 0.12);
+      --red: #f87171;
+      --red-dim: rgba(248, 113, 113, 0.14);
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --r: 8px;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.5; }
+    button, input, textarea, select { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    a { color: var(--accent); text-decoration: none; }
+    .mono { font-family: var(--mono); }
+    .muted { color: var(--text-2); }
+    .dim { color: var(--muted); }
+    .hidden { display: none !important; }
+
+    /* Auth Gate */
+    .auth-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; background: radial-gradient(circle at 50% 25%, rgba(52,211,153,0.08), transparent 55%); }
+    .auth-card { width: 100%; max-width: 440px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 28px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; }
+    .brand-logo { width: 24px; height: 24px; color: var(--accent); }
+    .auth-card h1 { margin: 16px 0 6px; font-size: 20px; }
+    .auth-card p { margin: 0 0 18px; color: var(--text-2); font-size: 13px; }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-size: 12px; color: var(--text-2); margin-bottom: 6px; }
+    .input, .textarea, .select { width: 100%; background: var(--bg); border: 1px solid var(--border-strong); border-radius: 6px; padding: 9px 11px; font-size: 13px; outline: none; }
+    .input:focus, .textarea:focus, .select:focus { border-color: var(--accent); }
+    .textarea { min-height: 110px; resize: vertical; font-family: var(--mono); font-size: 12.5px; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--border-strong); background: var(--elevated); color: var(--text); border-radius: 6px; padding: 8px 13px; font-size: 13px; font-weight: 500; transition: border-color .15s, background .15s; }
+    .btn:hover { border-color: #414b5e; background: #191d25; }
+    .btn-primary { background: var(--accent); color: #051610; border-color: var(--accent); font-weight: 600; }
+    .btn-primary:hover { background: #4adeaa; border-color: #4adeaa; }
+    .btn-danger { color: var(--red); border-color: rgba(248,113,113,0.35); background: var(--red-dim); }
+    .btn-danger:hover { border-color: var(--red); }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+    .err-box { margin-top: 10px; padding: 9px 12px; border-radius: 6px; background: var(--red-dim); border: 1px solid rgba(248,113,113,0.35); color: #fecaca; font-size: 12.5px; }
+    .ok-toast { position: fixed; bottom: 20px; right: 20px; background: #0f241d; border: 1px solid var(--accent-border); color: var(--accent); padding: 10px 14px; border-radius: 8px; font-size: 13px; z-index: 90; box-shadow: 0 10px 30px rgba(0,0,0,0.45); }
+
+    /* App Shell */
+    .shell { display: grid; grid-template-rows: 54px 1fr; height: 100vh; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 18px; border-bottom: 1px solid var(--border); background: var(--surface); }
+    .topbar-left, .topbar-right { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .team-select { background: var(--bg); border: 1px solid var(--border-strong); border-radius: 6px; padding: 5px 10px; font-size: 13px; max-width: 240px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 500; border: 1px solid var(--border-strong); background: var(--elevated); color: var(--text-2); }
+    .pill-live { background: var(--accent-dim); border-color: var(--accent-border); color: var(--accent); }
+    .pill-blue { background: var(--blue-dim); border-color: rgba(147,197,253,0.3); color: var(--blue); }
+    .pill-amber { background: var(--amber-dim); border-color: rgba(253,230,138,0.3); color: var(--amber); }
+    .pill-red { background: var(--red-dim); border-color: rgba(248,113,113,0.3); color: var(--red); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); display: inline-block; }
+    .dot-pulse { animation: pulse 2s ease-in-out infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.3} }
+
+    .body { display: grid; grid-template-columns: 216px 1fr; min-height: 0; }
+    .nav { border-right: 1px solid var(--border); background: var(--surface); padding: 14px 10px; display: flex; flex-direction: column; gap: 4px; }
+    .nav-btn { display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 8px 11px; color: var(--text-2); font-size: 13px; font-weight: 500; }
+    .nav-btn:hover { background: var(--elevated); color: var(--text); }
+    .nav-btn.active { background: var(--accent-dim); border-color: var(--accent-border); color: var(--accent); }
+    .nav-count { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .nav-btn.active .nav-count { color: var(--accent); }
+    .nav-foot { margin-top: auto; padding: 10px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--muted); }
+    .nav-foot div { margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .main { overflow-y: auto; padding: 20px 24px 40px; }
+    .view-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+    .view-head h2 { margin: 0; font-size: 18px; font-weight: 600; }
+    .view-head p { margin: 2px 0 0; font-size: 12.5px; color: var(--text-2); }
+
+    /* KPI row */
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: 14px 16px; }
+    .kpi-label { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+    .kpi-val { font-size: 24px; font-weight: 600; margin-top: 4px; font-family: var(--mono); }
+    .kpi-sub { font-size: 11.5px; color: var(--text-2); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Topology Map */
+    .topo-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 18px; background-image: radial-gradient(#1b202b 1px, transparent 1px); background-size: 20px 20px; }
+    .topo-grid { display: grid; grid-template-columns: 1fr 240px 1.2fr; gap: 18px; align-items: center; }
+    .topo-col-title { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; font-weight: 600; }
+    .topo-list { display: flex; flex-direction: column; gap: 8px; }
+    .topo-node { background: rgba(9,10,12,0.92); border: 1px solid var(--border-strong); border-radius: 8px; padding: 10px 12px; transition: border-color .15s; }
+    .topo-node.clickable { cursor: pointer; }
+    .topo-node.clickable:hover { border-color: var(--accent-border); }
+    .topo-node-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; font-size: 13px; }
+    .topo-node-sub { font-size: 11.5px; color: var(--text-2); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hub-box { background: linear-gradient(180deg, #101919 0%, #0a0c10 100%); border: 1.5px solid var(--accent-border); border-radius: 12px; padding: 18px 14px; text-align: center; box-shadow: 0 0 40px rgba(52,211,153,0.1); }
+    .hub-title { display: flex; align-items: center; justify-content: center; gap: 8px; font-family: var(--mono); font-size: 15px; font-weight: 600; margin-bottom: 12px; }
+    .hub-row { background: #0d1015; border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; margin-top: 7px; text-align: left; }
+    .hub-row-k { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+    .hub-row-v { font-size: 12px; font-family: var(--mono); color: var(--text); margin-top: 2px; word-break: break-all; }
+
+    /* Search & Lists */
+    .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+    .toolbar .input { flex: 1; min-width: 220px; }
+    .split { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; align-items: start; }
+    .list { display: flex; flex-direction: column; gap: 8px; }
+    .row-item { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: 12px 14px; cursor: pointer; transition: border-color .15s, background .15s; }
+    .row-item:hover { border-color: var(--border-strong); background: var(--elevated); }
+    .row-item.selected { border-color: var(--accent-border); background: #101918; }
+    .row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .row-title { font-weight: 600; font-size: 13.5px; }
+    .row-snippet { font-size: 12.5px; color: var(--text-2); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .tags { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 7px; }
+    .tag { font-size: 11px; font-family: var(--mono); padding: 1px 7px; border-radius: 4px; background: var(--elevated); border: 1px solid var(--border); color: var(--text-2); }
+    .tag-keep { background: var(--accent-dim); border-color: var(--accent-border); color: var(--accent); }
+    .tag-sup { background: var(--amber-dim); border-color: rgba(253,230,138,0.3); color: var(--amber); }
+
+    .detail-pane { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: 16px; position: sticky; top: 0; }
+    .detail-body { margin-top: 12px; padding: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow-y: auto; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+
+    /* Table */
+    .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); background: #0c0e12; }
+    tr:last-child td { border-bottom: none; }
+
+    /* Modal */
+    .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.68); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 80; }
+    .modal { width: 100%; max-width: 560px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; padding: 20px; }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+    .modal-head h3 { margin: 0; font-size: 16px; }
+    .empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--border); border-radius: var(--r); }
+
+    @media (max-width: 960px) {
+      .body { grid-template-columns: 1fr; }
+      .nav { flex-direction: row; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      .nav-foot { display: none; }
+      .topo-grid, .split, .kpi-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div id="auth-view" class="auth-wrap hidden">
+    <div class="auth-card">
+      <div class="brand">
+        <svg class="brand-logo" viewBox="15 16.5 34 34" fill="none"><path d="M31 46.5 C31 38.5 31 33 33.6 26.2" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><path d="M31.9 30.8 C31.2 23.2 36.8 18.8 43.2 20 C42.6 27.6 37.8 32.2 31.9 30.8 Z" fill="currentColor"/><path d="M31.2 36 C24.6 35.6 20.6 31.4 21.2 26.2 C26.8 26.6 31.2 30.6 31.2 36 Z" fill="currentColor"/></svg>
+        <span class="mono">biome</span>
+      </div>
+      <h1>Connect to Biome</h1>
+      <p>Run <code class="mono">bio ui</code> from any machine to open automatically, or paste a Biome API token below.</p>
+      <form id="auth-form">
+        <div class="field">
+          <label for="token-input">API Token</label>
+          <input id="token-input" class="input mono" type="password" placeholder="bio_... or JWT token" autocomplete="off" required />
+        </div>
+        <button class="btn btn-primary" style="width:100%" type="submit">Open Context Explorer</button>
+        <div id="auth-err" class="err-box hidden"></div>
+      </form>
+    </div>
+  </div>
+
+  <div id="app-view" class="shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <svg class="brand-logo" viewBox="15 16.5 34 34" fill="none"><path d="M31 46.5 C31 38.5 31 33 33.6 26.2" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><path d="M31.9 30.8 C31.2 23.2 36.8 18.8 43.2 20 C42.6 27.6 37.8 32.2 31.9 30.8 Z" fill="currentColor"/><path d="M31.2 36 C24.6 35.6 20.6 31.4 21.2 26.2 C26.8 26.6 31.2 30.6 31.2 36 Z" fill="currentColor"/></svg>
+          <span class="mono">biome</span>
+        </div>
+        <select id="team-select" class="team-select" aria-label="Workspace"></select>
+        <span id="router-pill" class="pill pill-live"><span class="dot dot-pulse"></span><span id="router-label">loading...</span></span>
+      </div>
+      <div class="topbar-right">
+        <button id="refresh-btn" class="btn btn-sm" type="button">Refresh</button>
+        <button id="auto-btn" class="btn btn-sm" type="button">Auto: 5s</button>
+        <button id="logout-btn" class="btn btn-sm" type="button">Disconnect</button>
+      </div>
+    </header>
+
+    <div class="body">
+      <nav class="nav" aria-label="Views">
+        <button class="nav-btn active" data-tab="map" type="button"><span>Context Map</span><span class="nav-count" id="cnt-sessions">0</span></button>
+        <button class="nav-btn" data-tab="memory" type="button"><span>Memory &amp; Notes</span><span class="nav-count" id="cnt-notes">0</span></button>
+        <button class="nav-btn" data-tab="routing" type="button"><span>Stream &amp; Routing</span><span class="nav-count" id="cnt-dispatches">0</span></button>
+        <button class="nav-btn" data-tab="sessions" type="button"><span>Sessions &amp; Chat</span><span class="nav-count" id="cnt-threads">0</span></button>
+        <div class="nav-foot">
+          <div id="user-email"></div>
+          <div id="server-origin" class="mono"></div>
+        </div>
+      </nav>
+
+      <main class="main">
+        <!-- TAB 1: CONTEXT MAP -->
+        <section id="tab-map">
+          <div class="view-head">
+            <div>
+              <h2>Live Context Map</h2>
+              <p>Providers, shared memory, and active agents across VMs, machines, and teammates.</p>
+            </div>
+            <div style="display:flex;gap:8px">
+              <button id="map-new-note" class="btn btn-primary btn-sm" type="button">+ New Note</button>
+              <button id="map-send-msg" class="btn btn-sm" type="button">Message Agent</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="card"><div class="kpi-label">Active Sessions</div><div class="kpi-val" id="kpi-sessions">0</div><div class="kpi-sub" id="kpi-sessions-sub">across connected harnesses</div></div>
+            <div class="card"><div class="kpi-label">Shared Notes</div><div class="kpi-val" id="kpi-notes">0</div><div class="kpi-sub">indexed for semantic recall</div></div>
+            <div class="card"><div class="kpi-label">Providers</div><div class="kpi-val" id="kpi-providers">0</div><div class="kpi-sub" id="kpi-providers-sub">live context sources</div></div>
+            <div class="card"><div class="kpi-label">Router Decisions</div><div class="kpi-val" id="kpi-dispatches">0</div><div class="kpi-sub" id="kpi-dispatches-sub">Coordinator &amp; triggers</div></div>
+          </div>
+
+          <div class="topo-card">
+            <div class="topo-grid">
+              <div>
+                <div class="topo-col-title">Context Sources</div>
+                <div id="topo-providers" class="topo-list"></div>
+              </div>
+              <div class="hub-box">
+                <div class="hub-title">
+                  <svg class="brand-logo" viewBox="15 16.5 34 34" fill="none"><path d="M31 46.5 C31 38.5 31 33 33.6 26.2" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><path d="M31.9 30.8 C31.2 23.2 36.8 18.8 43.2 20 C42.6 27.6 37.8 32.2 31.9 30.8 Z" fill="currentColor"/><path d="M31.2 36 C24.6 35.6 20.6 31.4 21.2 26.2 C26.8 26.6 31.2 30.6 31.2 36 Z" fill="currentColor"/></svg>
+                  <span>biome</span>
+                </div>
+                <div class="hub-row"><div class="hub-row-k">Coordinator / Router</div><div class="hub-row-v" id="hub-coord">—</div></div>
+                <div class="hub-row"><div class="hub-row-k">Scribe</div><div class="hub-row-v" id="hub-scribe">—</div></div>
+                <div class="hub-row"><div class="hub-row-k">Embeddings</div><div class="hub-row-v" id="hub-embed">—</div></div>
+              </div>
+              <div>
+                <div class="topo-col-title">Connected Agents</div>
+                <div id="topo-sessions" class="topo-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="view-head" style="margin-top:6px">
+            <div><h2 style="font-size:15px">Recent Activity</h2></div>
+          </div>
+          <div id="map-recent" class="list"></div>
+        </section>
+
+        <!-- TAB 2: MEMORY & NOTES -->
+        <section id="tab-memory" class="hidden">
+          <div class="view-head">
+            <div>
+              <h2>Memory &amp; Notes</h2>
+              <p>Semantic search across notes, events, and sessions — create, supersede, pin, or delete notes.</p>
+            </div>
+            <button id="notes-new-btn" class="btn btn-primary btn-sm" type="button">+ New Note</button>
+          </div>
+          <div class="toolbar">
+            <input id="search-input" class="input" type="search" placeholder="Semantic search across your Biome context (press Enter)..." />
+            <button id="search-btn" class="btn btn-sm" type="button">Search</button>
+            <button id="clear-search-btn" class="btn btn-sm hidden" type="button">Clear</button>
+            <label class="pill" style="cursor:pointer"><input id="show-superseded" type="checkbox" style="margin:0" /> Show superseded</label>
+          </div>
+          <div class="split">
+            <div id="notes-list" class="list"></div>
+            <div id="note-detail" class="detail-pane">
+              <div class="empty">Select a note or search hit to inspect, pin, supersede, or delete.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: STREAM & ROUTING -->
+        <section id="tab-routing" class="hidden">
+          <div class="view-head">
+            <div>
+              <h2>Live Stream &amp; Coordinator Routing</h2>
+              <p>Inspect incoming events, auto-recall injections, and exact Coordinator routing decisions.</p>
+            </div>
+          </div>
+          <h3 style="margin:0 0 10px;font-size:14px;color:var(--text-2)">Coordinator Dispatches</h3>
+          <div class="table-wrap" style="margin-bottom:20px">
+            <table>
+              <thead><tr><th>Time</th><th>Status</th><th>Decider</th><th>Targets</th><th>Reasoning</th></tr></thead>
+              <tbody id="dispatches-body"></tbody>
+            </table>
+          </div>
+          <h3 style="margin:0 0 10px;font-size:14px;color:var(--text-2)">Live Context Stream</h3>
+          <div id="stream-list" class="list"></div>
+        </section>
+
+        <!-- TAB 4: SESSIONS & CHAT -->
+        <section id="tab-sessions" class="hidden">
+          <div class="view-head">
+            <div>
+              <h2>Sessions, Scribe Summaries &amp; Direct Chat</h2>
+              <p>See what every agent is working on across VMs or teammates and send direct handoffs.</p>
+            </div>
+            <button id="sess-send-msg" class="btn btn-primary btn-sm" type="button">Send Message to Agent</button>
+          </div>
+          <div class="split">
+            <div>
+              <h3 style="margin:0 0 10px;font-size:14px;color:var(--text-2)">Agent Sessions</h3>
+              <div id="sessions-list" class="list"></div>
+            </div>
+            <div>
+              <h3 style="margin:0 0 10px;font-size:14px;color:var(--text-2)">Threads</h3>
+              <div id="threads-list" class="list"></div>
+              <div id="thread-detail" class="detail-pane hidden" style="margin-top:12px"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Note Create / Supersede Modal -->
+  <div id="note-modal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="note-modal-title">New Shared Note</h3>
+        <button id="note-modal-close" class="btn btn-sm" type="button">Close</button>
+      </div>
+      <form id="note-form">
+        <input id="note-supersedes-id" type="hidden" />
+        <div id="note-supersedes-banner" class="pill pill-amber hidden" style="margin-bottom:12px"></div>
+        <div class="field"><label for="note-title">Title</label><input id="note-title" class="input" required placeholder="e.g. ADR-42: Postgres Advisory Locks" /></div>
+        <div class="field"><label for="note-tags">Tags (comma-separated)</label><input id="note-tags" class="input mono" placeholder="adr, architecture, keep" /></div>
+        <div class="field"><label for="note-body">Content</label><textarea id="note-body" class="textarea" required placeholder="Decision, runbook, or shared context..."></textarea></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button id="note-cancel" class="btn" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Save Note</button>
+        </div>
+        <div id="note-form-err" class="err-box hidden"></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Send Message Modal -->
+  <div id="msg-modal" class="modal-bg hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Message Agent Session</h3>
+        <button id="msg-modal-close" class="btn btn-sm" type="button">Close</button>
+      </div>
+      <form id="msg-form">
+        <div class="field"><label for="msg-target">Target Session</label><select id="msg-target" class="select mono" required></select></div>
+        <div class="field"><label for="msg-title">Title</label><input id="msg-title" class="input" placeholder="e.g. Schema updated" /></div>
+        <div class="field"><label for="msg-body">Message</label><textarea id="msg-body" class="textarea" required placeholder="Context or handoff instructions..."></textarea></div>
+        <div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input id="msg-wake" type="checkbox" /> Wake session if idle</label></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button id="msg-cancel" class="btn" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Send Message</button>
+        </div>
+        <div id="msg-form-err" class="err-box hidden"></div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="ok-toast hidden"></div>
+
+  <script>
+  (function () {
+    const STORAGE_TOKEN = "biome_ui_token";
+    const STORAGE_TEAM = "biome_ui_team";
+    const state = {
+      token: "",
+      teamId: "",
+      teams: [],
+      tab: "map",
+      autoRefresh: true,
+      timer: null,
+      notes: [],
+      searchHits: null,
+      selectedNoteId: null,
+      sessions: [],
+      summariesBySession: {},
+      providers: [],
+      dispatches: [],
+      stream: [],
+      threads: [],
+      models: null,
+      me: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+    function el(tag, attrs, children) {
+      const n = document.createElement(tag);
+      if (attrs) {
+        for (const [k, v] of Object.entries(attrs)) {
+          if (k === "class") n.className = v;
+          else if (k === "text") n.textContent = v;
+          else if (k.startsWith("on") && typeof v === "function") n.addEventListener(k.slice(2), v);
+          else if (v !== undefined && v !== null) n.setAttribute(k, String(v));
+        }
+      }
+      if (children) {
+        for (const c of Array.isArray(children) ? children : [children]) {
+          if (c !== null && c !== undefined) n.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+        }
+      }
+      return n;
+    }
+    function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+    function toast(msg) {
+      const t = $("toast");
+      t.textContent = msg;
+      t.classList.remove("hidden");
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => t.classList.add("hidden"), 2600);
+    }
+    function relTime(iso) {
+      if (!iso) return "";
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      const s = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+      if (s < 60) return s + "s ago";
+      if (s < 3600) return Math.floor(s / 60) + "m ago";
+      if (s < 86400) return Math.floor(s / 3600) + "h ago";
+      return d.toISOString().slice(0, 10);
+    }
+
+    async function api(method, path, body) {
+      const opts = { method, headers: { Authorization: "Bearer " + state.token } };
+      if (body !== undefined) {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(path, opts);
+      const raw = await res.text();
+      let data = {};
+      try { data = raw ? JSON.parse(raw) : {}; } catch { data = { raw }; }
+      if (!res.ok) {
+        throw new Error(data.error || data.message || ("HTTP " + res.status));
+      }
+      return data;
+    }
+
+    function parseHash() {
+      const h = (location.hash || "").replace(/^#/, "");
+      if (!h) return;
+      const params = new URLSearchParams(h);
+      const tok = params.get("token");
+      const tid = params.get("team");
+      if (tok) sessionStorage.setItem(STORAGE_TOKEN, tok.trim());
+      if (tid) sessionStorage.setItem(STORAGE_TEAM, tid.trim());
+      try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+    }
+
+    async function bootstrap() {
+      parseHash();
+      state.token = sessionStorage.getItem(STORAGE_TOKEN) || "";
+      state.teamId = sessionStorage.getItem(STORAGE_TEAM) || "";
+      if (!state.token) {
+        showAuth();
+        return;
+      }
+      try {
+        const [me, teamsResp] = await Promise.all([api("GET", "/api/v1/me"), api("GET", "/api/v1/teams")]);
+        state.me = me;
+        state.teams = teamsResp.teams || [];
+        if (!state.teams.length) throw new Error("No teams found for this account.");
+        const valid = state.teams.find((t) => t.team.id === state.teamId);
+        state.teamId = valid ? state.teamId : (teamsResp.default_team_id || state.teams[0].team.id);
+        sessionStorage.setItem(STORAGE_TEAM, state.teamId);
+        showApp();
+        await refreshAll();
+        startAutoRefresh();
+      } catch (err) {
+        showAuth(err.message);
+      }
+    }
+
+    function showAuth(msg) {
+      stopAutoRefresh();
+      $("app-view").classList.add("hidden");
+      $("auth-view").classList.remove("hidden");
+      const box = $("auth-err");
+      if (msg) { box.textContent = msg; box.classList.remove("hidden"); }
+      else box.classList.add("hidden");
+    }
+
+    function showApp() {
+      $("auth-view").classList.add("hidden");
+      $("app-view").classList.remove("hidden");
+      $("user-email").textContent = (state.me && (state.me.email || state.me.user?.email)) || "";
+      $("server-origin").textContent = location.origin;
+      const sel = $("team-select");
+      clear(sel);
+      for (const item of state.teams) {
+        const opt = el("option", { value: item.team.id, text: item.team.name + " (" + item.team.slug + ")" });
+        if (item.team.id === state.teamId) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    }
+
+    function startAutoRefresh() {
+      stopAutoRefresh();
+      if (!state.autoRefresh) return;
+      state.timer = setInterval(() => {
+        if (!document.hidden && $("note-modal").classList.contains("hidden") && $("msg-modal").classList.contains("hidden")) {
+          refreshAll().catch(() => {});
+        }
+      }, 5000);
+    }
+    function stopAutoRefresh() { if (state.timer) { clearInterval(state.timer); state.timer = null; } }
+
+    async function refreshAll() {
+      if (!state.teamId) return;
+      const tid = state.teamId;
+      const incSup = $("show-superseded").checked ? "&include_superseded=true" : "";
+      const [notesR, sessR, sumR, provR, dispR, streamR, thrR, modR] = await Promise.allSettled([
+        api("GET", `/api/v1/teams/${tid}/notes?limit=100${incSup}`),
+        api("GET", `/api/v1/teams/${tid}/sessions`),
+        api("GET", `/api/v1/teams/${tid}/scribe/summaries?limit=100`),
+        api("GET", `/api/v1/teams/${tid}/providers`),
+        api("GET", `/api/v1/teams/${tid}/coordinator/dispatches?limit=60`),
+        api("GET", `/api/v1/teams/${tid}/stream?limit=40`),
+        api("GET", `/api/v1/teams/${tid}/threads?limit=50`),
+        api("GET", `/api/v1/teams/${tid}/models`),
+      ]);
+      if (notesR.status === "fulfilled") state.notes = notesR.value.notes || [];
+      if (sessR.status === "fulfilled") state.sessions = sessR.value.sessions || [];
+      if (sumR.status === "fulfilled") {
+        const map = {};
+        for (const s of (sumR.value.summaries || [])) map[s.session_id] = s;
+        state.summariesBySession = map;
+      }
+      if (provR.status === "fulfilled") state.providers = provR.value.providers || [];
+      if (dispR.status === "fulfilled") state.dispatches = dispR.value.dispatches || [];
+      if (streamR.status === "fulfilled") state.stream = streamR.value.items || [];
+      if (thrR.status === "fulfilled") state.threads = thrR.value.threads || [];
+      if (modR.status === "fulfilled") state.models = modR.value;
+      renderAll();
+    }
+
+    function renderAll() {
+      const activeSessions = state.sessions.filter((s) => s.status === "active");
+      $("cnt-sessions").textContent = String(activeSessions.length);
+      $("cnt-notes").textContent = String(state.notes.length);
+      $("cnt-dispatches").textContent = String(state.dispatches.length);
+      $("cnt-threads").textContent = String(state.threads.length);
+
+      $("kpi-sessions").textContent = String(activeSessions.length);
+      $("kpi-sessions-sub").textContent = state.sessions.length + " total recorded";
+      $("kpi-notes").textContent = String(state.notes.length);
+      $("kpi-providers").textContent = String(state.providers.length);
+      $("kpi-providers-sub").textContent = state.providers.map((p) => p.slug).slice(0, 4).join(", ") || "none connected yet";
+      $("kpi-dispatches").textContent = String(state.dispatches.length);
+
+      const coordSpec = state.models?.coordinator?.spec || "local_semantic";
+      const scribeSpec = state.models?.scribe?.spec || "default";
+      const embedSpec = state.models?.embedding?.spec || "local/bge-small-en-v1.5";
+      $("router-label").textContent = coordSpec;
+      $("hub-coord").textContent = coordSpec;
+      $("hub-scribe").textContent = scribeSpec;
+      $("hub-embed").textContent = embedSpec;
+
+      renderTopology(activeSessions);
+      renderNotes();
+      renderRouting();
+      renderSessions();
+    }
+
+    function renderTopology(activeSessions) {
+      const provWrap = $("topo-providers");
+      clear(provWrap);
+      if (!state.providers.length) {
+        provWrap.appendChild(el("div", { class: "topo-node" }, [
+          el("div", { class: "topo-node-head", text: "Shared Notes & Memory" }),
+          el("div", { class: "topo-node-sub", text: state.notes.length + " note(s) · connect GitHub/Slack/Linear anytime" }),
+        ]));
+      } else {
+        for (const p of state.providers) {
+          provWrap.appendChild(el("div", { class: "topo-node" }, [
+            el("div", { class: "topo-node-head" }, [
+              el("span", { text: p.name || p.slug }),
+              el("span", { class: "pill " + (p.enabled ? "pill-live" : ""), text: p.enabled ? "live" : "off" }),
+            ]),
+            el("div", { class: "topo-node-sub mono", text: p.slug }),
+          ]));
+        }
+      }
+
+      const sessWrap = $("topo-sessions");
+      clear(sessWrap);
+      const shown = (activeSessions.length ? activeSessions : state.sessions).slice(0, 8);
+      if (!shown.length) {
+        sessWrap.appendChild(el("div", { class: "empty", text: "No agent sessions registered yet. Start any agent with a Biome plugin installed." }));
+      } else {
+        for (const s of shown) {
+          const sum = state.summariesBySession[s.id];
+          const cwd = (s.metadata && (s.metadata.cwd || s.metadata.host)) || "";
+          const focus = (sum && (sum.analysis?.recent_focus || sum.summary)) || cwd || s.session_key;
+          sessWrap.appendChild(el("div", {
+            class: "topo-node clickable",
+            onclick: () => openMessageModal(s.session_key),
+          }, [
+            el("div", { class: "topo-node-head" }, [
+              el("span", { text: s.agent_name || s.session_key }),
+              el("span", { class: "pill " + (s.status === "active" ? "pill-live" : ""), text: s.harness }),
+            ]),
+            el("div", { class: "topo-node-sub", text: focus }),
+          ]));
+        }
+      }
+
+      const rec = $("map-recent");
+      clear(rec);
+      const top = state.stream.slice(0, 6);
+      if (!top.length) {
+        rec.appendChild(el("div", { class: "empty", text: "No activity yet. Create a note or send an event to see live context flow." }));
+      } else {
+        for (const item of top) rec.appendChild(buildStreamRow(item));
+      }
+    }
+
+    function buildStreamRow(item) {
+      const kind = item.kind || "event";
+      const cls = kind === "route" ? "pill-live" : kind === "note" ? "pill-blue" : kind === "message" ? "pill-amber" : "";
+      return el("div", { class: "row-item", style: "cursor:default" }, [
+        el("div", { class: "row-top" }, [
+          el("div", { style: "display:flex;align-items:center;gap:8px;min-width:0" }, [
+            el("span", { class: "pill " + cls, text: kind }),
+            el("span", { class: "row-title", text: item.title || "(untitled)" }),
+          ]),
+          el("span", { class: "dim mono", style: "font-size:11.5px;flex-shrink:0", text: relTime(item.timestamp || item.created_at) }),
+        ]),
+        item.summary ? el("div", { class: "row-snippet", text: (item.actor ? item.actor + " · " : "") + item.summary }) : null,
+      ]);
+    }
+
+    function renderNotes() {
+      const wrap = $("notes-list");
+      clear(wrap);
+      const items = state.searchHits !== null ? state.searchHits : state.notes;
+      if (!items.length) {
+        wrap.appendChild(el("div", { class: "empty", text: state.searchHits !== null ? "No semantic search matches." : "No notes yet. Click + New Note to store a team decision or ADR." }));
+        return;
+      }
+      for (const it of items) {
+        const isHit = state.searchHits !== null;
+        const id = isHit ? it.item_id : it.id;
+        const kind = isHit ? it.item_kind : "note";
+        const tags = it.tags || [];
+        const tagEls = tags.map((t) => el("span", { class: "tag" + (t === "keep" ? " tag-keep" : ""), text: t }));
+        if (!isHit && it.superseded_by_note_id) tagEls.unshift(el("span", { class: "tag tag-sup", text: "superseded" }));
+        if (isHit) tagEls.unshift(el("span", { class: "tag", text: kind + " · " + Number(it.score || 0).toFixed(2) }));
+        const row = el("div", {
+          class: "row-item" + (state.selectedNoteId === id ? " selected" : ""),
+          onclick: () => selectItem(kind, id, isHit ? it : null),
+        }, [
+          el("div", { class: "row-top" }, [
+            el("span", { class: "row-title", text: it.title || "(untitled)" }),
+            el("span", { class: "dim mono", style: "font-size:11px", text: relTime(it.created_at) }),
+          ]),
+          el("div", { class: "row-snippet", text: isHit ? (it.snippet || "") : (it.summary || it.id) }),
+          tagEls.length ? el("div", { class: "tags" }, tagEls) : null,
+        ]);
+        wrap.appendChild(row);
+      }
+    }
+
+    async function selectItem(kind, id, hitObj) {
+      state.selectedNoteId = id;
+      renderNotes();
+      const pane = $("note-detail");
+      clear(pane);
+      if (kind !== "note") {
+        pane.appendChild(el("div", { class: "row-top" }, [
+          el("span", { class: "row-title", text: hitObj?.title || id }),
+          el("span", { class: "pill pill-blue", text: kind }),
+        ]));
+        if (hitObj?.session_key) {
+          pane.appendChild(el("div", { class: "dim mono", style: "font-size:12px;margin-top:6px", text: "session_key: " + hitObj.session_key }));
+        }
+        pane.appendChild(el("div", { class: "detail-body", text: hitObj?.snippet || "" }));
+        return;
+      }
+      pane.appendChild(el("div", { class: "dim", text: "Loading note..." }));
+      try {
+        const data = await api("GET", `/api/v1/teams/${state.teamId}/notes/${id}`);
+        const note = data.note;
+        const isKeep = (note.tags || []).includes("keep");
+        clear(pane);
+        pane.appendChild(el("div", { class: "row-top" }, [
+          el("span", { class: "row-title", style: "font-size:15px", text: note.title }),
+          el("span", { class: "dim mono", style: "font-size:11px", text: relTime(note.created_at) }),
+        ]));
+        pane.appendChild(el("div", { class: "dim mono", style: "font-size:11.5px;margin-top:4px", text: note.id }));
+        const tags = (note.tags || []).map((t) => el("span", { class: "tag" + (t === "keep" ? " tag-keep" : ""), text: t }));
+        if (note.superseded_by_note_id) tags.push(el("span", { class: "tag tag-sup", text: "superseded by " + note.superseded_by_note_id.slice(0, 8) }));
+        if (tags.length) pane.appendChild(el("div", { class: "tags" }, tags));
+        pane.appendChild(el("div", { class: "detail-body", text: data.content || "" }));
+        if (data.attachments && data.attachments.length) {
+          const attWrap = el("div", { class: "tags", style: "margin-top:10px" });
+          for (const a of data.attachments) {
+            attWrap.appendChild(el("span", { class: "tag", text: "attachment: " + a.filename + " (" + a.size_bytes + " B)" }));
+          }
+          pane.appendChild(attWrap);
+        }
+        pane.appendChild(el("div", { class: "actions" }, [
+          el("button", { class: "btn btn-sm", type: "button", text: isKeep ? "Unpin (keep)" : "Pin (keep)", onclick: () => toggleKeep(note.id, !isKeep) }),
+          el("button", { class: "btn btn-sm", type: "button", text: "Supersede", onclick: () => openNoteModal(note) }),
+          el("button", { class: "btn btn-sm btn-danger", type: "button", text: "Delete", onclick: () => deleteNote(note.id, note.title) }),
+        ]));
+      } catch (err) {
+        clear(pane);
+        pane.appendChild(el("div", { class: "err-box", text: err.message }));
+      }
+    }
+
+    async function toggleKeep(noteId, keep) {
+      await api("POST", `/api/v1/teams/${state.teamId}/notes/${noteId}/keep`, { keep });
+      toast(keep ? "Pinned note with keep tag" : "Removed keep pin");
+      await refreshAll();
+      await selectItem("note", noteId);
+    }
+
+    async function deleteNote(noteId, title) {
+      if (!confirm('Delete note "' + title + '" permanently?')) return;
+      await api("DELETE", `/api/v1/teams/${state.teamId}/notes/${noteId}`);
+      state.selectedNoteId = null;
+      clear($("note-detail"));
+      $("note-detail").appendChild(el("div", { class: "empty", text: "Note deleted." }));
+      toast("Deleted note");
+      await refreshAll();
+    }
+
+    function renderRouting() {
+      const tb = $("dispatches-body");
+      clear(tb);
+      if (!state.dispatches.length) {
+        tb.appendChild(el("tr", null, el("td", { colspan: 5, class: "dim", style: "text-align:center;padding:20px", text: "No Coordinator dispatches recorded yet." })));
+      } else {
+        for (const d of state.dispatches) {
+          const stCls = d.status === "succeeded" ? "pill-live" : d.status === "failed" ? "pill-red" : d.status.startsWith("spawn") ? "pill-amber" : "";
+          const targets = (d.targets || []).map((t) => t.session_key).join(", ") || "—";
+          tb.appendChild(el("tr", null, [
+            el("td", { class: "mono dim", style: "white-space:nowrap", text: relTime(d.dispatched_at) }),
+            el("td", null, el("span", { class: "pill " + stCls, text: d.status })),
+            el("td", { class: "mono", text: d.decider_kind || d.rule_slug || "—" }),
+            el("td", { class: "mono", text: targets }),
+            el("td", { class: "muted", text: d.reasoning || d.error || "—" }),
+          ]));
+        }
+      }
+      const sl = $("stream-list");
+      clear(sl);
+      if (!state.stream.length) sl.appendChild(el("div", { class: "empty", text: "Stream is empty." }));
+      else for (const item of state.stream) sl.appendChild(buildStreamRow(item));
+    }
+
+    function renderSessions() {
+      const sw = $("sessions-list");
+      clear(sw);
+      if (!state.sessions.length) {
+        sw.appendChild(el("div", { class: "empty", text: "No sessions registered yet." }));
+      } else {
+        for (const s of state.sessions) {
+          const sum = state.summariesBySession[s.id];
+          const topics = sum?.analysis?.topics || [];
+          sw.appendChild(el("div", { class: "row-item", style: "cursor:default" }, [
+            el("div", { class: "row-top" }, [
+              el("span", { class: "row-title", text: s.agent_name || s.session_key }),
+              el("span", { class: "pill " + (s.status === "active" ? "pill-live" : ""), text: s.harness + " · " + s.status }),
+            ]),
+            el("div", { class: "dim mono", style: "font-size:11.5px;margin-top:3px", text: s.session_key + (s.metadata?.cwd ? " · " + s.metadata.cwd : "") }),
+            sum?.summary ? el("div", { class: "row-snippet", text: sum.summary }) : null,
+            topics.length ? el("div", { class: "tags" }, topics.slice(0, 6).map((t) => el("span", { class: "tag", text: t }))) : null,
+            el("div", { class: "actions" }, [
+              el("button", { class: "btn btn-sm", type: "button", text: "Message", onclick: () => openMessageModal(s.session_key) }),
+            ]),
+          ]));
+        }
+      }
+      const tw = $("threads-list");
+      clear(tw);
+      if (!state.threads.length) {
+        tw.appendChild(el("div", { class: "empty", text: "No agent threads yet." }));
+      } else {
+        for (const t of state.threads) {
+          tw.appendChild(el("div", { class: "row-item", onclick: () => loadThread(t.id) }, [
+            el("div", { class: "row-top" }, [
+              el("span", { class: "row-title", text: t.title || "(thread)" }),
+              el("span", { class: "dim mono", style: "font-size:11px", text: relTime(t.updated_at || t.created_at) }),
+            ]),
+            el("div", { class: "dim mono", style: "font-size:11.5px;margin-top:3px", text: t.id }),
+          ]));
+        }
+      }
+    }
+
+    async function loadThread(threadId) {
+      const box = $("thread-detail");
+      box.classList.remove("hidden");
+      clear(box);
+      box.appendChild(el("div", { class: "dim", text: "Loading thread..." }));
+      try {
+        const data = await api("GET", `/api/v1/teams/${state.teamId}/threads/${threadId}`);
+        clear(box);
+        box.appendChild(el("div", { class: "row-title", text: data.thread?.title || "Thread" }));
+        const msgs = data.messages || [];
+        for (const m of msgs) {
+          box.appendChild(el("div", { class: "detail-body", style: "margin-top:8px", text: "[" + relTime(m.message?.created_at) + "] " + (m.content || "") }));
+        }
+        if (!msgs.length) box.appendChild(el("div", { class: "dim", style: "margin-top:8px", text: "No messages in thread." }));
+      } catch (err) {
+        clear(box);
+        box.appendChild(el("div", { class: "err-box", text: err.message }));
+      }
+    }
+
+    function openNoteModal(supersedesNote) {
+      $("note-form").reset();
+      $("note-form-err").classList.add("hidden");
+      if (supersedesNote) {
+        $("note-modal-title").textContent = "Supersede Note";
+        $("note-supersedes-id").value = supersedesNote.id;
+        $("note-title").value = supersedesNote.title;
+        $("note-tags").value = (supersedesNote.tags || []).join(", ");
+        $("note-supersedes-banner").textContent = "Supersedes " + supersedesNote.id.slice(0, 8) + " (" + supersedesNote.title + ")";
+        $("note-supersedes-banner").classList.remove("hidden");
+      } else {
+        $("note-modal-title").textContent = "New Shared Note";
+        $("note-supersedes-id").value = "";
+        $("note-supersedes-banner").classList.add("hidden");
+      }
+      $("note-modal").classList.remove("hidden");
+      $("note-title").focus();
+    }
+
+    function openMessageModal(preselectKey) {
+      $("msg-form").reset();
+      $("msg-form-err").classList.add("hidden");
+      const sel = $("msg-target");
+      clear(sel);
+      for (const s of state.sessions) {
+        const opt = el("option", { value: s.session_key, text: (s.agent_name || s.session_key) + " [" + s.session_key + "]" });
+        if (s.session_key === preselectKey) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      if (!state.sessions.length) sel.appendChild(el("option", { value: "", text: "No active sessions" }));
+      $("msg-modal").classList.remove("hidden");
+      $("msg-body").focus();
+    }
+
+    // Event wiring
+    $("auth-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const tok = $("token-input").value.trim();
+      if (!tok) return;
+      sessionStorage.setItem(STORAGE_TOKEN, tok);
+      await bootstrap();
+    });
+    $("logout-btn").addEventListener("click", () => {
+      sessionStorage.removeItem(STORAGE_TOKEN);
+      state.token = "";
+      showAuth();
+    });
+    $("team-select").addEventListener("change", async (e) => {
+      state.teamId = e.target.value;
+      sessionStorage.setItem(STORAGE_TEAM, state.teamId);
+      state.searchHits = null;
+      state.selectedNoteId = null;
+      await refreshAll();
+    });
+    $("refresh-btn").addEventListener("click", () => refreshAll().then(() => toast("Refreshed")));
+    $("auto-btn").addEventListener("click", () => {
+      state.autoRefresh = !state.autoRefresh;
+      $("auto-btn").textContent = state.autoRefresh ? "Auto: 5s" : "Auto: off";
+      if (state.autoRefresh) startAutoRefresh(); else stopAutoRefresh();
+    });
+    document.querySelectorAll(".nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.tab = btn.getAttribute("data-tab");
+        document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        ["map", "memory", "routing", "sessions"].forEach((t) => $("tab-" + t).classList.toggle("hidden", t !== state.tab));
+      });
+    });
+
+    async function runSearch() {
+      const q = $("search-input").value.trim();
+      if (!q) { state.searchHits = null; $("clear-search-btn").classList.add("hidden"); renderNotes(); return; }
+      const resp = await api("POST", `/api/v1/teams/${state.teamId}/search`, {
+        query: q,
+        include_superseded: $("show-superseded").checked,
+        limit: 30,
+      });
+      state.searchHits = resp.hits || [];
+      $("clear-search-btn").classList.remove("hidden");
+      renderNotes();
+    }
+    $("search-btn").addEventListener("click", () => runSearch().catch((e) => toast(e.message)));
+    $("search-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); runSearch().catch((err) => toast(err.message)); } });
+    $("clear-search-btn").addEventListener("click", () => { $("search-input").value = ""; state.searchHits = null; $("clear-search-btn").classList.add("hidden"); renderNotes(); });
+    $("show-superseded").addEventListener("change", () => refreshAll());
+
+    $("map-new-note").addEventListener("click", () => openNoteModal(null));
+    $("notes-new-btn").addEventListener("click", () => openNoteModal(null));
+    $("note-modal-close").addEventListener("click", () => $("note-modal").classList.add("hidden"));
+    $("note-cancel").addEventListener("click", () => $("note-modal").classList.add("hidden"));
+    $("note-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = $("note-form-err");
+      errBox.classList.add("hidden");
+      try {
+        const tags = $("note-tags").value.split(",").map((s) => s.trim()).filter(Boolean);
+        const sup = $("note-supersedes-id").value.trim() || null;
+        const created = await api("POST", `/api/v1/teams/${state.teamId}/notes`, {
+          title: $("note-title").value.trim(),
+          content: $("note-body").value,
+          tags,
+          supersedes_note_id: sup,
+          author_kind: "human",
+        });
+        $("note-modal").classList.add("hidden");
+        toast(sup ? "Superseded note" : "Created note");
+        await refreshAll();
+        if (created?.note?.id) {
+          document.querySelector('[data-tab="memory"]').click();
+          await selectItem("note", created.note.id);
+        }
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove("hidden");
+      }
+    });
+
+    $("map-send-msg").addEventListener("click", () => openMessageModal(null));
+    $("sess-send-msg").addEventListener("click", () => openMessageModal(null));
+    $("msg-modal-close").addEventListener("click", () => $("msg-modal").classList.add("hidden"));
+    $("msg-cancel").addEventListener("click", () => $("msg-modal").classList.add("hidden"));
+    $("msg-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = $("msg-form-err");
+      errBox.classList.add("hidden");
+      try {
+        const target = $("msg-target").value;
+        if (!target) throw new Error("No target session selected.");
+        await api("POST", `/api/v1/teams/${state.teamId}/sessions/${encodeURIComponent(target)}/messages`, {
+          title: $("msg-title").value.trim() || "Message from Biome UI",
+          content: $("msg-body").value,
+          wake: $("msg-wake").checked,
+        });
+        $("msg-modal").classList.add("hidden");
+        toast("Sent message to " + target);
+        await refreshAll();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove("hidden");
+      }
+    });
+
+    bootstrap();
+  })();
+  </script>
+</body>
+</html>

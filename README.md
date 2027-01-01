@@ -9,7 +9,11 @@
   </p>
 </div>
 
-`biome` connects your agents into one live context plane. Connect any custom context provider, route live events into sessions, and share messages, notes, and files across your agents.
+`biome` installs wherever your agents run — your laptop, cloud VMs, or across your entire team — so every agent shares one live context plane, messages peers directly, and automatically receives relevant context without manual prompting.
+
+- **Install everywhere your agents run:** Connect sessions across local machines, remote VMs, and teammates (`Antigravity`, `Claude Code`, `Codex`, `Pi`, `OpenCode`, or custom CLIs).
+- **Safe & zero-token local control plane:** Runs local `bge-small-en-v1.5` embeddings + our prompt-injection-hardened [`biome-router-gemma4-e2b`](https://huggingface.co/siliconbiomes/biome-router-gemma4-e2b-gguf) (`Q4_K_M`, 299/300 noisy routing benchmark, 35/35 injection defense) so frontier tokens are spent only on actual coding work.
+- **Built-in Context Explorer (`bio ui`):** Open a clean browser UI directly from `bio` to visualize connected providers and agents, inspect routing decisions, and search, create, supersede, pin, or delete notes.
 
 ```sh
 curl -fsSL https://biomes.dev/install.sh | sh
@@ -80,23 +84,26 @@ Install the prebuilt single binary and press **Enter** on **Quick start locally*
 curl -fsSL https://biomes.dev/install.sh | sh
 ```
 
-Quick start boots a private local Biome server + background daemon, embeds `bge-small-en-v1.5` for local semantic search, and installs native plugins for your detected agents (`Antigravity`, `Claude Code`, `Codex`, `Pi`, `OpenCode`).
+Quick start boots a private local Biome server + background daemon, embeds `bge-small-en-v1.5` for local semantic search, pulls our local `biome-router-gemma4-e2b` zero-token router, and installs native plugins for your detected agents (`Antigravity`, `Claude Code`, `Codex`, `Pi`, `OpenCode`).
 
 Try it right away without wiring GitHub or Slack:
 
 ```sh
-# 1. Store a decision and supersede stale context
+# 1. Open the built-in Context Explorer UI (live map, notes CRUD, routing inspector)
+bio ui
+
+# 2. Store a decision and supersede stale context
 NOTE_ID=$(bio note write --title "Pricing Policy" --message "Free trial is 14 days." | jq -r .note.id)
 bio note write --supersedes "$NOTE_ID" --title "Pricing Update" --message "Free trial extended to 30 days."
 
-# 2. Semantic search automatically returns the latest truth
+# 3. Semantic search automatically returns the latest truth (and auto-injects into new turns)
 bio search "free trial length"
 
-# 3. See active agent sessions and message one directly (with files or --wake)
+# 4. See active agent sessions across VMs/teammates and message one directly
 bio team active
 bio message send --to <session-key> --attach ./schema.json --wake --message "Schema updated — please sync the UI."
 
-# 4. Watch live events, notes, messages, and worker runs in real time
+# 5. Watch live events, notes, messages, and worker runs in the terminal
 bio stream
 ```
 

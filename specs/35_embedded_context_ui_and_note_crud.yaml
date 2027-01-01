@@ -1,0 +1,116 @@
+name: "Embedded Context Visualizer UI (bio ui) & Note Delete CRUD"
+description: "Verifies GET /ui serves the self-contained dark-mode Context Explorer with strict CSP/no-store headers, bio ui --no-open outputs clean metadata without leaking tokens, and DELETE /api/v1/teams/{team_id}/notes/{note_id} / bio note delete removes notes, clears search hits, and enforces team isolation."
+cases:
+  - name: "GET /ui serves embedded explorer with strict security headers, bio ui --no-open returns clean URL, and note delete removes note + search hit while enforcing team isolation"
+    kind: http_scenario
+    steps:
+      - step: http
+        method: GET
+        path: /ui
+        expect_status: 200
+        assert:
+          - 'text contains "Biome — Context Plane Explorer"'
+          - 'text contains "Live Context Map"'
+          - 'text contains "Memory &amp; Notes"'
+          - 'text contains "sessionStorage"'
+          - 'headers["x-frame-options"] == "DENY"'
+          - 'headers["cache-control"] == "no-store"'
+          - 'headers["content-security-policy"] contains "connect-src ''self''"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/ui-cfg.toml"
+        args:
+          - "auth"
+          - "login"
+          - "--server"
+          - "{{ vars.server_url }}"
+          - "--dev-email"
+          - "ui-dev@acme.io"
+        assert:
+          - 'stdout contains "ui-dev@acme.io"'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/ui-cfg.toml"
+        args:
+          - "team"
+          - "create"
+          - "--slug"
+          - "ui-team"
+          - "UI Team"
+        save:
+          team_id: "body.id"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/ui-cfg.toml"
+        args:
+          - "ui"
+          - "--no-open"
+        assert:
+          - 'body.url contains "/ui"'
+          - 'body.team_id == vars.team_id'
+          - "body.opened == false"
+          - '!(stdout contains "token=")'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/ui-cfg.toml"
+        args:
+          - "note"
+          - "write"
+          - "--title"
+          - "Temporary Cache Experiment"
+          - "--message"
+          - "Ephemeral experiment zqx-unique-9182 to delete via CRUD."
+          - "--tag"
+          - "temp"
+        save:
+          note_id: "body.note.id"
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/ui-cfg.toml"
+        args:
+          - "search"
+          - "zqx-unique-9182"
+        assert:
+          - "len(body.hits) >= 1"
+
+      - step: http
+        method: POST
+        path: /auth/dev/login
+        body:
+          email: "outsider-ui@other.io"
+          display_name: "Outsider"
+        expect_status: 200
+        save:
+          outsider_token: "body.token"
+
+      - step: http
+        method: DELETE
+        path: "/api/v1/teams/{{ vars.team_id }}/notes/{{ vars.note_id }}"
+        headers:
+          Authorization: "Bearer {{ vars.outsider_token }}"
+        expect_status: 403
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/ui-cfg.toml"
+        args:
+          - "note"
+          - "delete"
+          - "{{ vars.note_id }}"
+        assert:
+          - "body.deleted == true"
+          - 'body.note_id == vars.note_id'
+
+      - step: cli
+        env:
+          BIOME_CONFIG_PATH: "{{ vars.tmp_dir }}/ui-cfg.toml"
+        args:
+          - "search"
+          - "zqx-unique-9182"
+        assert:
+          - "len(body.hits) == 0"
