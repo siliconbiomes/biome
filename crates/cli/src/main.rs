@@ -17,7 +17,8 @@ use biome_cli::local::{
 };
 use biome_cli::plugin::{auto_download_message_attachments, install_plugin, is_loopback_server, local_hostname, run_plugin_hook};
 use biome_cli::router::{
-    pull_router_model, router_status, start_local_router, stop_local_router, DEFAULT_ROUTER_PORT,
+    pull_router_model, router_status, run_router_bootstrap, start_local_router, stop_local_router,
+    DEFAULT_ROUTER_PORT,
 };
 use biome_cli::setup::{
     browser_google_login, browser_openrouter_login, build_slack_app_manifest_url,
@@ -148,6 +149,13 @@ enum RouterCommands {
         #[arg(long, default_value_t = DEFAULT_ROUTER_PORT)] port: u16,
         #[arg(long)] model_path: Option<PathBuf>,
         #[arg(long)] data_dir: Option<PathBuf>,
+    },
+    #[command(hide = true)]
+    Bootstrap {
+        #[arg(long, default_value_t = DEFAULT_ROUTER_PORT)] port: u16,
+        #[arg(long)] model_path: Option<PathBuf>,
+        #[arg(long)] data_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 8192)] ctx_size: u32,
     },
 }
 
@@ -1735,6 +1743,10 @@ async fn main() -> Result<()> {
             }
             RouterCommands::Status { port, model_path, data_dir } => {
                 let status = router_status(port, model_path, data_dir).await;
+                print_json(&status)?;
+            }
+            RouterCommands::Bootstrap { port, model_path, data_dir, ctx_size } => {
+                let status = run_router_bootstrap(port, model_path, data_dir, ctx_size).await?;
                 print_json(&status)?;
             }
         },

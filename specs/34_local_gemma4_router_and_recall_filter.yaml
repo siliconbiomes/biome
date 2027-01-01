@@ -171,3 +171,4 @@ cases:
           - 'body.gguf_filename == "biome-router-q4_k_m.gguf"'
           - "body.model_downloaded == false"
           - "body.running == false"
+          - "body.setup_in_progress == false"

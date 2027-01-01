@@ -285,6 +285,7 @@ pub struct SetupResult {
     #[serde(default)] pub local_server_pid: Option<u32>,
     #[serde(default)] pub local_router_url: Option<String>,
     #[serde(default)] pub local_router_running: bool,
+    #[serde(default)] pub local_router_downloading: bool,
     #[serde(default)] pub daemon_pid: Option<u32>,
     #[serde(default)] pub daemon_running: bool,
     pub user_email: String,
@@ -1114,6 +1115,8 @@ impl InlineRenderer {
             if let Some(ref rurl) = res.local_router_url {
                 facts.push(format!("Router:    biome-router-gemma4-e2b at {} (zero-token local)", rurl));
             }
+        } else if res.local_router_downloading {
+            facts.push("Router:    setting up Gemma 4 E2B in background (run `bio router status` for progress)".to_string());
         }
         for p in &res.installed_plugins { facts.push(format!("Plugin:    {} -> {}", p.harness, p.path.display())); }
         facts.push(format!("Config:    {}", res.config_saved_to.display()));
@@ -1124,7 +1127,7 @@ impl InlineRenderer {
         if let Some(ref url) = res.slack_manifest_url {
             write_styled_line(&mut out, &[span("│  ", PromptTone::Dim), span("Slack App: ", PromptTone::Cyan), span(url.clone(), PromptTone::Dim)])?;
         }
-        if res.local_mode && !res.local_router_running {
+        if res.local_mode && !res.local_router_running && !res.local_router_downloading {
             write_styled_line(&mut out, &[
                 span("│  ", PromptTone::Dim),
                 span("Zero-Token Router: ", PromptTone::Cyan),
@@ -1904,34 +1907,28 @@ pub async fn execute_non_interactive_setup(opts: SetupOptions) -> Result<SetupRe
         (None, false)
     };
 
-    let (local_router_url, local_router_running) = if opts.local_mode && opts.with_router {
-        match crate::router::pull_router_model(None, None, false, true).await {
-            Ok(_) => match crate::router::start_local_router(
-                crate::router::DEFAULT_ROUTER_PORT,
-                None,
-                local_data_dir_used.clone(),
-                8192,
-            )
-            .await
-            {
-                Ok(st) => (Some(st.url), st.running),
-                Err(e) => {
-                    eprintln!("warning: could not start local Gemma 4 router ({}); continuing without it", e);
-                    (None, false)
-                }
-            },
+    let (local_router_url, local_router_running, local_router_downloading) = if opts.local_mode && opts.with_router {
+        match crate::router::spawn_local_router_bootstrap(
+            crate::router::DEFAULT_ROUTER_PORT,
+            None,
+            local_data_dir_used.clone(),
+            8192,
+        )
+        .await
+        {
+            Ok(boot) => (Some(boot.url), boot.running, boot.downloading),
             Err(e) => {
-                eprintln!("warning: could not pull local Gemma 4 router ({}); continuing without it", e);
-                (None, false)
+                eprintln!("warning: could not launch background Gemma 4 router setup ({}); continuing without it", e);
+                (None, false, false)
             }
         }
     } else {
-        (None, false)
+        (None, false, false)
     };
 
     Ok(SetupResult {
         server_url: server, local_mode: opts.local_mode, local_data_dir: local_data_dir_used, local_server_pid,
-        local_router_url, local_router_running,
+        local_router_url, local_router_running, local_router_downloading,
         daemon_pid, daemon_running,
         user_email, team, team_created, team_role, connected_teams, preferred_harness, worker_model,
         installed_providers, installed_plugins, model_provider_configured,
@@ -3216,9 +3213,6 @@ async fn finish_tui_setup(
         with_router: opts.with_router,
         non_interactive: true,
     };
-    if app.local_mode && opts.with_router {
-        let _ = renderer.print_status("Setting up local Gemma 4 E2B router (downloads 3.2 GB GGUF + llama-server if not cached)...");
-    }
     match execute_non_interactive_setup(exec_opts).await {
         Ok(res) => {
             renderer.print_finish(&res)?;
