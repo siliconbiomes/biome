@@ -111,6 +111,20 @@ bio stream
 
 ---
 
+## Local GGUF Models
+
+Biome runs two local GGUF models so semantic search, auto-recall filtering, and event routing cost **$0 in frontier tokens**:
+
+| Model | Purpose | Runtime | Size |
+| --- | --- | --- | --- |
+| `bge-small-en-v1.5-q8_0.gguf` | Vector embeddings (384-dim semantic search) | Built-in Rust Candle (embedded in `bio`, zero extra download) | ~35 MB |
+| [`biome-router-gemma4-e2b`](https://huggingface.co/siliconbiomes/biome-router-gemma4-e2b-gguf) (`Q4_K_M`) | Event routing, worker spawning & auto-recall filtering (fine-tuned, prompt-injection hardened) | Managed `llama-server` (`llama.cpp`), downloaded in the background on `bio setup` | ~3.2 GB |
+
+- **Cache paths:** Models are downloaded from HuggingFace and cached in `~/.local/share/biome/models/` (Linux) or `~/Library/Application Support/biome/models/` (macOS), overridable via `BIOME_MODELS_DIR`. The managed `llama-server` runtime is stored alongside them in `bin/llama.cpp/`.
+- **Control or swap anytime:** Check progress with `bio router status`, stop or cancel with `bio router stop`, or run `bio setup --custom` to use Ollama or any cloud/OpenAI-compatible endpoint instead.
+
+---
+
 ## How is Biome different?
 
 | Tool | What it does well | What Biome adds |
